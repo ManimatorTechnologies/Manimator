@@ -1,6 +1,9 @@
 """The Code view: the project's script and data files, their uploads and download, and the sandbox they run in."""
 
+import base64
+import hashlib
 import io
+import re
 import zipfile
 
 import pytest
@@ -103,14 +106,14 @@ def test_a_visitor_can_add_only_their_own_uploads_and_download_the_code_with_the
 
 def test_the_code_sandbox_runs_locked_down(client):
     """The Code view's Python runs only in web/sandbox/code.html: framed by this site alone, sandboxed, allowed the
-    site's /static/ files and Pyodide, nothing else."""
+    site's /static/ files and Pyodide, and reach PubChem's data (manimchem's molecules by name), nothing else."""
     res = client.get("/static/sandbox/code.html")
     csp = res.headers["content-security-policy"]
     assert res.status_code == 200 and res.headers["x-frame-options"] == "SAMEORIGIN"
     assert "sandbox allow-scripts" in csp and "frame-ancestors http://localhost;" in csp
     pyodide = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"
     assert f"script-src http://localhost/static/ {pyodide} 'wasm-unsafe-eval';" in csp
-    assert f"connect-src http://localhost/static/ {pyodide};" in csp
+    assert f"connect-src http://localhost/static/ {pyodide} https://pubchem.ncbi.nlm.nih.gov/rest/pug/;" in csp
     assert "unsafe-inline" not in csp.split("style-src")[0] and "unsafe-eval'" not in csp.replace("wasm-unsafe-eval", "")
     app_csp = client.get("/app").headers["content-security-policy"]
     assert "jsdelivr" not in app_csp and "wasm" not in app_csp  # the app's own page doesn't get them

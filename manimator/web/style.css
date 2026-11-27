@@ -1064,6 +1064,13 @@ textarea.input { height: auto; min-height: 64px; padding: 8px 10px; resize: vert
 .cz-preview canvas, .cz-preview img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .cz-preview img { object-fit: cover; }
 .cz-preview.cz-off { display: grid; place-items: center; background: var(--bg-1); color: var(--text-3); }
+/* a Python library: how a script imports it, in place of a picture */
+.cz-lib { display: grid; place-items: center; padding: 12px; }
+.cz-lib code { position: relative; font: 12.5px/1.4 var(--mono, ui-monospace, monospace); color: var(--text-2);
+  overflow-wrap: anywhere; text-align: center; }
+.cz-preview.cz-lib-use { margin: 0; display: grid; align-content: center; padding: 0 8%; aspect-ratio: auto;
+  min-height: 160px; }
+.cz-lib-use code { font: 15px/1.7 var(--mono, ui-monospace, monospace); color: var(--white); white-space: pre; }
 .cz-problem { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: 10px;
   font-size: 12.5px; color: var(--danger); background: rgba(20, 20, 20, .9); border: 1px solid rgba(255, 97, 102, .35); }
 .cz-sec-h { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; letter-spacing: -0.015em; color: var(--white); }

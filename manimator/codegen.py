@@ -1036,13 +1036,16 @@ for font_file in sorted((pathlib.Path(__file__).parent / "fonts").glob("*/*.ttf"
 
 
 def kit_imports(project: Project) -> list[str]:
-    """The import of each package (server/kits.py) the project uses, from the zip's customizations folder."""
-    lines = []
+    """The import of each customization's class the project uses, from its Python package (server/kits.py), which
+    the zip download has next to scene.py."""
+    classes: dict[str, list[str]] = {}
     for key in kit_types_in(project):
         spec = kit_spec(key)
         if spec is not None and spec.kit and not spec.blocked:
-            lines.append(f"from customizations.{spec.kit['module']} import {spec.kit['class']}")
-    return list(dict.fromkeys(lines))
+            names = classes.setdefault(spec.kit["package"], [])
+            if spec.kit["class"] not in names:
+                names.append(spec.kit["class"])
+    return [f"from {package} import {', '.join(names)}" for package, names in classes.items()]
 
 
 def project_source(project: Project, file_name: str = "scene.py", bundled_fonts: bool = False) -> str:
@@ -1052,7 +1055,7 @@ def project_source(project: Project, file_name: str = "scene.py", bundled_fonts:
     parts = [HEADER.format(file=file_name, scene=first), FONT_LOADER if bundled_fonts else "from manim import *\n"]
     imports = kit_imports(project)
     if imports:
-        parts.append("# Custom objects and animations (the customizations folder)\n" + "\n".join(imports) + "\n")
+        parts.append("# Customizations: Python packages next to this file\n" + "\n".join(imports) + "\n")
     defaults = font_defaults(scenes, bundled_fonts)
     if defaults:
         parts.append("\n".join(defaults) + "\n")

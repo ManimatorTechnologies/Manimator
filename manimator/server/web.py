@@ -40,12 +40,14 @@ IMAGE_FORMATS = {"PNG", "JPEG", "GIF", "BMP", "WEBP"}
 MAX_PIXELS = 16_000_000
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
 # data files for the Code view's scripts: no size limit of their own, only the plan's storage
-DATA_TYPES = {".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json", ".txt": "text/plain"}
+DATA_TYPES = {".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json", ".txt": "text/plain",
+              # molecules, for chemistry libraries (manimchem): served as plain text, never as a page
+              ".mol": "text/plain", ".sdf": "text/plain", ".xml": "text/plain"}
 ASSET_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".bmp": "image/bmp", ".webp": "image/webp", ".svg": "image/svg+xml", **VIDEO_TYPES, **DATA_TYPES}
 MAX_VIDEO_BYTES = 100 * 1024 * 1024  # one uploaded video (presentations play them between scenes)
 MAX_RENDER_BYTES = 200 * 1024 * 1024  # one scene rendered in the browser and kept for presentations
-MAX_KIT_BYTES = 1024 * 1024  # one .manimkit file (server/kits.py)
+MAX_KIT_BYTES = 4 * 1024 * 1024  # one .manimkit file (server/kits.py: a Python library may be this large)
 PRESENTATION_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 ITEM_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 RENDER_RE = re.compile(r"^([0-9a-f]{16})-([0-9a-f]{10})-([0-9a-f]{16})\.(mp4|webm)$")  # project-scene-hash
@@ -678,7 +680,7 @@ class Workspace:
         base = Path(str(filename).replace("\\", "/")).name
         ext = Path(base).suffix.lower()
         if ext not in DATA_TYPES:
-            raise OpError("Upload a CSV, TSV, JSON or TXT file.")
+            raise OpError("Upload a CSV, TSV, JSON, TXT, MOL, SDF or XML file.")
         stem = re.sub(r"[^A-Za-z0-9_-]", "_", Path(base).stem)[:40] or "data"
         stored = f"{stem}-{digest[:8]}{ext}"
         target = self.assets_dir / stored

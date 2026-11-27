@@ -1,6 +1,8 @@
-// The sandbox: the only place customizations' code (server/kits.py) runs. The app frames engine.html with
-// sandbox="allow-scripts", so this page has a unique origin: none of the visitor's cookies or storage, no way into
-// the app's page, its API, popups or navigation, and its CSP (server/api.py) lets it load only the site's engine.
+// The sandbox: the only place customizations' code (Python libraries, server/kits.py) runs for the editor. The app
+// frames engine.html with sandbox="allow-scripts", so this page has a unique origin: none of the visitor's cookies or
+// storage, no way into the app's page, its API, popups or navigation, and its CSP (server/api.py) lets it load only
+// the site's engine, Pyodide (the browser's Python, loaded the first time a scene uses a customization) and the
+// science data sources a library may read (PubChem).
 //
 // The app (web/js/sandboxed.js) sends requests {id, op, ...}; each gets {id, ok, result | error}. Pictures go back
 // as ImageBitmaps ({event: "frame"}), video progress as {event: "progress"}. The visitor's uploaded files are asked
@@ -10,11 +12,14 @@ import { createEngine } from "../js/engine/index.js";
 import { setQuality } from "../js/engine/manim/config.js";
 import { BuildCache } from "../js/engine/plan/build.js";
 import { registerKits } from "../js/engine/kits.js";
+import { loadLibrary } from "../js/code/Libraries.js";
+import { loadFonts } from "../js/engine/manim/fonts.js";
+import { loadOpentype } from "../js/engine/mw/lib.js";
 
 const app = window.parent;
 const send = (message, transfer = []) => app.postMessage(message, "*", transfer);
 const canvas = new OffscreenCanvas(32, 18);
-const sources = {}; // package type -> its kit.js text (sent with the plans)
+const libraries = {}; // "library:version" -> its package ({package, requires, files}, sent with the plans)
 const jobs = new Map(); // video job -> AbortController
 const assetWaits = new Map();
 let nextAsk = 1;
@@ -31,9 +36,15 @@ function fetchAsset(name) {
   });
 }
 
+let fontsLoading = null;
+/** The engine's fonts, for pictures and videos made without the editor's engine: a customization's Python may write
+ *  text the plan doesn't show (the editor's engine loads them when it starts). */
+const fonts = () => (fontsLoading ??= loadOpentype()
+  .then((opentype) => loadFonts(new URL("../fonts", import.meta.url).href, opentype)));
+
 /** The engine, with the plan's packages registered (a fresh one when a class name now means another package). */
 async function engineFor(kits) {
-  const replaced = await registerKits(kits, sources);
+  const replaced = await registerKits(kits, libraries, loadLibrary);
   if (!engine || replaced) {
     engine?.dispose();
     engine = await createEngine({ canvas, fetchAsset });
@@ -50,7 +61,7 @@ function picture() {
 
 const ops = {
   async show({ plan, kits, draw = true }) {
-    Object.assign(sources, kits ?? {});
+    Object.assign(libraries, kits ?? {});
     const e = await engineFor(plan.kits);
     const shown = await e.show(plan, { draw });
     if (shown && draw) { // (draw false: no picture until renderAt)
@@ -88,14 +99,16 @@ const ops = {
     return engine ? engine.snapshotPNG({ width, height }) : null;
   },
   async thumbnail({ plan, kits }) {
-    Object.assign(sources, kits ?? {});
-    await registerKits(plan.kits, sources);
+    Object.assign(libraries, kits ?? {});
+    if (plan.kits?.length) await fonts();
+    await registerKits(plan.kits, libraries, loadLibrary);
     const { thumbnailPNG } = await import("../js/engine/thumbs.js");
     return thumbnailPNG(plan, { fetchAsset });
   },
   async video({ plan, kits, quality, job }) {
-    Object.assign(sources, kits ?? {});
-    await registerKits(plan.kits, sources);
+    Object.assign(libraries, kits ?? {});
+    if (plan.kits?.length) await fonts();
+    await registerKits(plan.kits, libraries, loadLibrary);
     const { makeVideo } = await import("../js/engine/export.js");
     const controller = new AbortController();
     jobs.set(job, controller);

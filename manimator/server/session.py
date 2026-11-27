@@ -528,7 +528,7 @@ def set_setting(s: Session, name: str, value) -> None:
 # ---------------------------------------------------------------------- code (the Code view)
 MAX_CODE = 200_000  # characters of the script
 MAX_CODE_FILES = 50
-DATA_EXTENSIONS = (".csv", ".tsv", ".json", ".txt")
+DATA_EXTENSIONS = (".csv", ".tsv", ".json", ".txt", ".mol", ".sdf", ".xml")
 CODE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$")
 
 
@@ -541,7 +541,8 @@ def _code(s: Session) -> dict:
 def _code_file_name(name) -> str:
     name = str(name or "").strip()
     if not CODE_FILE_RE.match(name) or not name.lower().endswith(DATA_EXTENSIONS):
-        raise OpError("Name data files with letters, digits, spaces, dots, _ or -, ending in .csv, .tsv, .json or .txt.")
+        raise OpError("Name data files with letters, digits, spaces, dots, _ or -, ending in .csv, .tsv, .json, .txt, "
+                      ".mol, .sdf or .xml.")
     return name
 
 
@@ -934,7 +935,8 @@ def update_kit(s: Session, kit_id: str, version: int) -> dict:
     moved = {old: new for old, new in moved.items() if old != new}
     if not moved:
         return {"objects": 0, "animations": 0}
-    exists = kit_type(kit_id, version) in MOBJECTS.custom or kit_type(kit_id, version) in ANIMATIONS.custom
+    prefix = kit_type(kit_id, version) + ":"
+    exists = any(k.startswith(prefix) for k in [*MOBJECTS.custom, *ANIMATIONS.custom])
     for old, new in moved.items():
         table = MOBJECTS if old in objects else ANIMATIONS
         if new in table.custom:

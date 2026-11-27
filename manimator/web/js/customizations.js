@@ -1,5 +1,5 @@
-// The Customizations page: custom objects and their animations, written as code and uploaded as .manimkit files
-// (server/kits.py). Mine: the visitor's own (upload, new versions) and the ones they added from the gallery. Gallery:
+// The Customizations page: Python libraries (server/kits.py) whose objects and animations the editor offers and
+// whose package Code view scripts import, uploaded as .manimkit files. Mine: the visitor's own (upload, new versions) and the ones they added from the gallery. Gallery:
 // the ones in the gallery's GitHub repository (server/github.py), where people add theirs with a pull request; the
 // site's owner also sees there the reported ones, and looks after each on its own page. Every preview plays in the
 // sandbox (sandboxed.js): customizations' code never runs on this page. The editor's palette and animation window
@@ -98,13 +98,19 @@ function picture(kitId, version) {
   return pictures.get(key);
 }
 
+/** How a script imports a customization's package. */
+const importLine = (kit) => `from ${kit.package || kit.class} import *`;
+
 function Thumb({ kit, version }) {
   const [src, setSrc] = useState(null);
+  const bare = !kit.type; // a library that offers the editor no object: how scripts import it instead
   useEffect(() => {
+    if (bare) return undefined;
     let alive = true;
     picture(kit.id, version).then((url) => alive && setSrc(url));
     return () => { alive = false; };
-  }, [kit.id, version]);
+  }, [kit.id, version, bare]);
+  if (bare) return html`<div class="pthumb cz-lib"><code>${importLine(kit)}</code></div>`;
   return html`<div class=${`pthumb ${src ? "ready" : ""}`}>
     ${src && html`<img src=${src} alt="" draggable=${false} />`}
   </div>`;
@@ -337,6 +343,7 @@ function Detail({ id, version, back, show, busy, actions, share }) {
     <div class="cz-layout">
       <div class="cz-main">
         ${down ? html`<div class="cz-preview cz-off"><span>Taken down: it doesn't play any more.</span></div>`
+          : !kit.type ? html`<pre class="cz-preview cz-lib-use"><code>${`from manim import *\n${importLine(kit)}`}</code></pre>`
           : html`<${Preview} kitId=${kit.id} version=${shown?.version} />`}
         ${kit.readme && html`<section class="cz-readme">
           <h2 class="cz-sec-h">Readme</h2>
@@ -392,7 +399,10 @@ function About({ kit, shown }) {
     shown && ["Version", shown.label || `#${shown.version}`],
     shown && ["Updated", ago(shown.created)],
     kit.license && ["License", kit.license],
-    ["Class", html`<code>${kit.class}</code>`],
+    ["Import", html`<code>${importLine(kit)}</code>`],
+    kit.objects?.length > 0 && ["Objects", kit.objects.map((o) => o.name).join(", ")],
+    kit.animations?.length > 0 && ["Animations", kit.animations.map((a) => a.name).join(", ")],
+    kit.requires?.length > 0 && ["Needs", kit.requires.join(", ")],
     kit.source && ["Code", link(kit.source.url, "GitHub")],
   ].filter(Boolean);
   return html`<h2 class="cz-h">About</h2>

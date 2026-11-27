@@ -28,7 +28,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .. import codegen
-from ..export import export_zip
+from ..export import export_zip, imported_packages, library_files
 from ..model import ops
 from ..model.project import FILE_SUFFIX, Project
 from ..plan import plan_hash, project_plan, scene_plan
@@ -37,7 +37,6 @@ from .addon import Addon, Core, LayeredFiles
 from .catalog import animation_json, catalog, kit_part_json, mobject_json
 from .github import GitHubKits
 from .kits import SUFFIX as KIT_SUFFIX, KitStore, demo_project
-from ..registry.custom import kit_type
 from .mcp import USER_PATH, mount_mcp, site_of
 from .plans import local_plan
 from .session import OpError
@@ -53,10 +52,13 @@ CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; 
        "script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
 # the code test page (tests/browser/www/code.html) loads Pyodide, which compiles WebAssembly, from its CDN
-DEV_CSP = CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://cdn.jsdelivr.net")     .replace("connect-src 'self'", "connect-src 'self' https://cdn.jsdelivr.net")
+DEV_CSP = CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://cdn.jsdelivr.net")     .replace("connect-src 'self'", "connect-src 'self' https://cdn.jsdelivr.net https://pubchem.ncbi.nlm.nih.gov/rest/pug/")
 SANDBOX_PAGE = "/static/sandbox/engine.html"
 CODE_SANDBOX_PAGE = "/static/sandbox/code.html"  # the Code view's Python runs there (web/sandbox/code.js)
 PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"  # as web/js/code/PyBridge.js loads it
+# Science data that scripts and Python library customizations may read from the user's own browser (manimchem's
+# molecules by name): nothing else is reachable from the Code view's sandbox.
+DATA_SOURCES = ("https://pubchem.ncbi.nlm.nih.gov/rest/pug/",)
 ICONS = ("/favicon.ico", "/apple-touch-icon.png")  # the site's icons (web/favicon/), also served at the top
 # browser features no page here uses, so nothing on them (or framed by them) may ask for them
 PERMISSIONS = "camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), midi=()"
@@ -64,34 +66,30 @@ PERMISSIONS = "camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=
 
 def page_csp(csp: str, site: str) -> str:
     """The pages' policy as served from `site`: their scripts come only from its /static/ folder, never from elsewhere
-    on the site (the chat player's customizations, anyone's code, are served under /mcp/kit-js/)."""
+    on the site."""
     return csp.replace("script-src 'self'", f"script-src {site}/static/", 1)
 
 
-def _import_map_hash() -> str:
-    """The CSP hash of the sandbox page's import map (an inline script)."""
-    text = (WEB_DIR / "sandbox" / "engine.html").read_text(encoding="utf-8")
-    found = re.search(r'<script type="importmap">(.*?)</script>', text, re.S)
-    return "'sha256-" + base64.b64encode(hashlib.sha256(found.group(1).encode()).digest()).decode() + "'"
-
-
 def sandbox_csp(site: str, chat: bool = False) -> str:
-    """The sandbox page's own policy: the site's engine and fonts (/static/) and the packages' code (blob:), nothing
-    else: not the site's API, not other sites. Its origin is unique (sandboxed), so the site is named, not 'self'.
-    Only this site frames it, except for the chat player's copy (`chat`): AI chats show the player from origins of
-    their own, so any page may frame that one (it has no cookies, storage or API to give away)."""
-    files = f"{site}/static/"
-    return (f"default-src 'none'; script-src {files} blob: {_import_map_hash()}; connect-src {files}; "
-            f"img-src blob: data:; style-src 'unsafe-inline'; frame-ancestors {'*' if chat else site}; "
-            "base-uri 'none'; form-action 'none'; sandbox allow-scripts")
+    """The editor sandbox's own policy (web/sandbox/engine.html): the site's engine and fonts (/static/), Pyodide (the
+    browser's Python, which runs the customizations, Python libraries) from its CDN and the science data sources
+    they may read (DATA_SOURCES), nothing else: not the site's API, not other sites. Its origin is unique
+    (sandboxed), so the site is named, not 'self'. Only this site frames it, except for the chat player's copy
+    (`chat`): AI chats show the player from origins of their own, so any page may frame that one (it has no cookies,
+    storage or API to give away)."""
+    return _python_csp(site, "*" if chat else site)
 
 
 def code_sandbox_csp(site: str) -> str:
-    """The code sandbox's policy: the site's engine and fonts, and Pyodide (Python compiled to WebAssembly) from its
-    CDN, nothing else. Like the customizations' sandbox, its origin is unique and only this site frames it."""
+    """The Code view sandbox's policy (web/sandbox/code.html): as the editor sandbox's, framed by this site only."""
+    return _python_csp(site, site)
+
+
+def _python_csp(site: str, ancestors: str) -> str:
     files = f"{site}/static/"
-    return (f"default-src 'none'; script-src {files} {PYODIDE} 'wasm-unsafe-eval'; connect-src {files} {PYODIDE}; "
-            f"img-src blob: data:; style-src 'unsafe-inline'; frame-ancestors {site}; "
+    return (f"default-src 'none'; script-src {files} {PYODIDE} 'wasm-unsafe-eval'; "
+            f"connect-src {files} {PYODIDE} {' '.join(DATA_SOURCES)}; "
+            f"img-src blob: data:; style-src 'unsafe-inline'; frame-ancestors {ancestors}; "
             "base-uri 'none'; form-action 'none'; sandbox allow-scripts")
 
 
@@ -149,7 +147,7 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
     never leaves the machine)."""
     kits = KitStore(web.data_dir / "kits")  # customizations: custom objects and animations (server/kits.py)
     store = WorkspaceStore(web, kits=kits)
-    # the gallery's customizations, from a GitHub repository's Kits/ folders (server/github.py)
+    # the gallery's customizations, from a GitHub repository's Libraries/ folders (server/github.py)
     repo = GitHubKits(kits, web.kits_repo, web.kits_branch, web.kits_secret, http=http,
                       changed=store.kits_changed) if web.kits_repo else None
     accounts = addon is not None  # people can sign in; without accounts every visitor may use everything
@@ -221,7 +219,9 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         if request.method in ("POST", "PUT", "PATCH"):
             # uploads read their bodies themselves, to their own limits (videos and renders are streamed to disk)
             # (/api/upload: each kind of file has its own; data files may fill the plan's storage)
-            limit = None if path == "/api/upload" else MAX_RENDER_BYTES + 4096 if path == "/api/renders"                 else web.max_project_bytes + 4096
+            limit = None if path == "/api/upload" else MAX_RENDER_BYTES + 4096 if path == "/api/renders" \
+                else MAX_KIT_BYTES + 4096 if path == "/api/kits" or re.fullmatch(r"/api/kits/[0-9a-f]{12}/versions", path) \
+                else web.max_project_bytes + 4096
             if request.headers.get("transfer-encoding") and path not in ("/api/upload", "/api/renders") \
                     and path not in self_limited:
                 return PlainTextResponse("Length required", status_code=411)
@@ -234,7 +234,7 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         response = await call_next(request)
         # files named by their content keep the long cache their endpoint gives them (videos are fetched in parts: 206)
         if response.status_code not in (200, 206, 304) \
-                or not path.startswith(("/api/thumb/", "/api/assets/", "/api/renders/")):
+                or not path.startswith(("/api/thumb/", "/api/assets/", "/api/renders/", "/api/libraries/")):
             response.headers["Cache-Control"] = "no-cache" if path.startswith("/static/") or path in ICONS else "no-store"
         sandbox = path == SANDBOX_PAGE  # customizations' code runs there (web/sandbox/): framed by this site only,
         chat = sandbox and request.query_params.get("embed") == "chat"  # or by the player in an AI chat (mcp.py)
@@ -395,6 +395,37 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         with ws.session.lock, codegen.asset_root("assets"):
             return PlainTextResponse(codegen.project_source(ws.session.project, "scene.py"))
 
+    def script_kits(ws, text: str) -> dict:
+        """For the Code view's sandbox (web/sandbox/code.js): the customizations (Python libraries) the script imports
+        by name, whose files it fetches (/api/libraries/...), and those that are someone else's (the code download
+        warns about their code first)."""
+        libraries = script_libraries(ws, text)
+        return {"libraries": [{k: lib[k] for k in ("id", "version", "package", "requires")} for lib in libraries],
+                "others": [f"{lib['name']} by {lib['author'] or 'someone'}" for lib in libraries if not lib["mine"]]}
+
+    def script_libraries(ws, text: str) -> list[dict]:
+        """The Python libraries (KitStore.libraries) a script imports by name (export.imported_packages)."""
+        if kits_allowed(ws):
+            return []
+        mine = kits.libraries(ws.owner_key)
+        return [mine[name] for name in imported_packages(text) if name in mine]
+
+    @app.get("/api/code/kits")
+    def code_kits_saved(ws=Depends(current)):
+        """The customizations the project's script, as saved, imports (`from manimchem import *`), as script_kits gives
+        them."""
+        with ws.session.lock:
+            text = (ws.session.project.code or {}).get("text", "")
+        return script_kits(ws, text)
+
+    @app.post("/api/code/kits")
+    def code_kits_typed(body: dict = Body(...), ws=Depends(current)):
+        """The same for the script as the Code view has it now ({"code": text}: its last keys may not be saved yet)."""
+        text = body.get("code")
+        if not isinstance(text, str):
+            raise Refused("Send the code as text.")
+        return script_kits(ws, text)
+
     # ------------------------------------------------------------------ projects
     @app.get("/api/projects")
     def projects(ws=Depends(current)):
@@ -474,18 +505,20 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         throttle(ws, "plan")
         with ws.session.lock:
             project = Project.from_dict(ws.session.project.to_dict())
-        name, data = export_zip(project, ws.project_name, ws.asset_path,
-                                lambda kid, version: kits.file(kid, version, "kit.py"))
+        name, data = export_zip(project, ws.project_name, ws.asset_path, kits.library_files)
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.get("/api/file/code.zip")
     def download_code_zip(ws=Depends(current)):
-        """The Code view's script (scene.py) with its data files, under the names the script opens them by."""
+        """The Code view's script (scene.py) with its data files, under the names the script opens them by, and the
+        customizations it imports, each in its package folder (the versions the Code view runs)."""
         throttle(ws, "plan")
         with ws.session.lock:
             code = ws.session.project.code or {"text": "", "files": []}
             text, files = code["text"], list(code["files"])
+        modules = library_files([(lib["requires"], kits.library_files(lib["id"], lib["version"]))
+                                  for lib in script_libraries(ws, text)])
         tmp = ws.tmp_file()
         with zipfile.ZipFile(tmp, "w") as z:
             z.writestr("scene.py", text, compress_type=zipfile.ZIP_DEFLATED)
@@ -493,6 +526,8 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
                 path = ws.asset_path(f["asset"])
                 if path is not None:
                     z.write(path, Path(f["name"]).name, compress_type=zipfile.ZIP_DEFLATED)
+            for name, module in modules:
+                z.writestr(name, module, compress_type=zipfile.ZIP_DEFLATED)
         stem = re.sub(r"[^A-Za-z0-9 _-]", "", ws.project_name).strip()[:60] or "project"
         return FileResponse(tmp, media_type="application/zip", filename=f"{stem}.zip",
                             background=BackgroundTask(tmp.unlink, missing_ok=True))
@@ -679,7 +714,7 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         async for chunk in request.stream():
             data += chunk
             if len(data) > MAX_KIT_BYTES:
-                raise Refused(f"A {KIT_SUFFIX} file can be up to {MAX_KIT_BYTES // 1024} KB.", 413)
+                raise Refused(f"A {KIT_SUFFIX} file can be up to {MAX_KIT_BYTES // 2**20} MB.", 413)
         return bytes(data)
 
     def is_admin(ws) -> bool:
@@ -770,26 +805,28 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         out = public_view(kit, ws, shown)
         readme = kits.file(kid, shown, "README.md") if shown else None
         parts = kits.specs(kid, shown) if shown else []
+        manifest = kits.library_manifest(kid, shown) or {}
         out.update(readme=readme.read_text(encoding="utf-8") if readme else "", shown_version=shown,
                    can_add=not kits_allowed(ws) and not out["mine"] and bool(kits.latest_public(kid)),
-                   parts=[kit_part_json(s) for s in parts], license=parts[0].kit.get("license", "") if parts else "")
+                   parts=[kit_part_json(s) for s in parts], license=manifest.get("license", ""))
         if is_admin(ws):
             out["review"] = kits.review(kid)
         return out
 
     @app.get("/api/kits/{kid}/demo")
     def kit_demo(kid: str, version: int = 0, anim: str = "", still: bool = False, ws=Depends(current)):
-        """A small scene showing a version of the customization (the one the visitor sees), for its preview: its
-        object, or (`anim`: its class) one of the object's animations playing on it. `still`: the object just
-        standing there, for its card's picture."""
+        """A small scene showing a version of the customization (the one the visitor sees), for its preview: its first
+        object, or (`anim`: its class) one of its animations playing on its object. `still`: the object just standing
+        there, for its card's picture."""
         kit = visible_kit(ws, kid)
         shown = shown_version(ws, kit, version)
         spec = kits.spec(kid, shown) if shown else None
         if spec is None or spec.blocked:
             raise Refused("That customization has no version to show.", 404)
-        key = kit_type(kid, shown)
+        key = spec.key
         if anim:
-            key = next((s.key for s in kits.specs(kid, shown)[1:] if s.kit["class"] == anim), "")
+            key = next((s.key for s in kits.specs(kid, shown) if s.kit["class"] == anim and s.kit["kind"] == "animation"),
+                       "")
             if not key:
                 raise Refused("That version has no such animation.", 404)
         project = demo_project(key, still=still and not anim)
@@ -810,16 +847,17 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         kits.describe(ws.owner_key, kid, body.get("description"))
         return kits_listing(ws)
 
-    @app.get("/api/kits/{kid}/{version}/{name}")
-    def kit_file(kid: str, version: int, name: str, ws=Depends(current)):
-        """A file of a customization, as text (the editor runs kit.js only inside its sandbox, web/sandbox/)."""
+    @app.get("/api/libraries/{kid}/{version}")
+    def library_package(kid: str, version: int, ws=Depends(current)):
+        """A customization version's package folder, {"package", "requires", "files": {path: text}}, for the sandboxes
+        that write it into the browser's Python (web/sandbox/: the editor's and the Code view's). Versions never
+        change."""
         ok = kits.readable(ws.owner_key, kid, version, admin=is_admin(ws))
-        path = kits.file(kid, version, name) if ok else None
-        if path is None:
-            return Response(status_code=404)
-        return Response(path.read_bytes(), media_type="text/plain; charset=utf-8",
-                        headers={"Cache-Control": "private, max-age=31536000, immutable",
-                                 "Content-Security-Policy": "default-src 'none'; sandbox"})
+        manifest = kits.library_manifest(kid, version) if ok else None
+        if manifest is None:
+            raise Refused("That library doesn't exist.", 404)
+        return JSONResponse({**manifest["library"], "files": kits.library_files(kid, version)},
+                            headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
     @app.get("/api/kits-gallery")
     def kit_gallery(q: str = "", ws=Depends(current)):

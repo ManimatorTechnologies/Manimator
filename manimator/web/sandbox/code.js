@@ -1,7 +1,8 @@
 // The code sandbox: the only place the Code view's Python runs (web/js/code/PyBridge.js, with Pyodide). The app
 // frames code.html with sandbox="allow-scripts", so this page has a unique origin: none of the visitor's cookies or
-// storage, no way into the app's page or its API, and its CSP (server/api.py) lets it load only the site's engine
-// and Pyodide.
+// storage, no way into the app's page or its API, and its CSP (server/api.py) lets it load only the site's engine,
+// Pyodide, and reach the science data sources a library reads (PubChem). The customizations (Python libraries) the
+// script imports come with the request.
 //
 // The app (web/js/codeview.js) sends requests {id, op, ...}; each gets {id, ok, result | error}, as in main.js.
 // Pictures go back as ImageBitmaps ({event: "frame"}), print() output as {event: "output"}, video progress as
@@ -77,10 +78,10 @@ const ops = {
   async load() {
     await getPython();
   },
-  async run({ code, files, scene = null, q = "l" }) {
+  async run({ code, files, libraries, scene = null, q = "l" }) {
     const py = await getPython();
     await useFiles(py, files);
-    const result = await py.run(String(code), { sceneName: scene, q });
+    const result = await py.run(String(code), { sceneName: scene, q, libraries });
     shown = { frames: result.frames, width: result.width, height: result.height, at: expand(result.frames) };
     picture(0);
     return { frames: shown.at.length, fps: result.fps, scenes: result.scenes, scene: result.scene,
@@ -94,14 +95,15 @@ const ops = {
     canvas.height = Math.max(1, Math.min(8192, Math.round(height)));
     picture(frame);
   },
-  async video({ code, files, scene, quality, job }) {
+  async video({ code, files, libraries, scene, quality, job }) {
     const py = await getPython();
     await useFiles(py, files);
     const controller = new AbortController();
     jobs.set(job, controller);
     try {
-      const result = await py.run(String(code), { sceneName: scene, q: quality });
+      const result = await py.run(String(code), { sceneName: scene, q: quality, libraries });
       if (result.error) throw new Error(result.error);
+      if (scene && result.scene !== scene) throw new Error(`There's no scene named ${scene}.`); // (the first played)
       const { encodeVideo } = await import("../js/engine/export.js");
       const { frames, width } = result;
       const pictures = frames.map((f) => ({ count: f.count, draw: (ctx, w) => replay(f.ops, ctx, w / width) }));

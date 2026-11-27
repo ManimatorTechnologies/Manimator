@@ -1,0 +1,23 @@
+{
+  "manimkit": 3,
+  "name": "Rings",
+  "version": "1.0",
+  "description": "Rings and badges, for testing",
+  "license": "MIT",
+  "author": "SavithOnline",
+  "library": {"package": "rings", "requires": ["networkx"]},
+  "objects": [
+    {"class": "Ring", "name": "Ring", "description": "A ring",
+     "params": [
+       {"name": "radius", "kind": "float", "default": 1, "min": 0.1, "max": 5, "label": "Radius"},
+       {"name": "tint", "kind": "color", "default": "#58C4DD", "label": "Color"}
+     ]},
+    {"class": "Badge", "name": "Badge", "description": "A word in a box",
+     "params": [{"name": "word", "kind": "str", "default": "Hi", "label": "Word"}]}
+  ],
+  "animations": [
+    {"class": "Pulse", "name": "Pulse", "description": "Grow in with a bounce", "introducer": true, "run_time": 0.8,
+     "only": ["Ring"], "params": [{"name": "bounce", "kind": "float", "default": 1.5, "min": 0, "max": 5, "label": "Bounce"}]},
+    {"class": "Wobble", "name": "Wobble", "description": "Rock from side to side"}
+  ]
+}

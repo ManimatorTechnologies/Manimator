@@ -4,8 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Manimator</title>
-<!-- What a customization's kit.js imports (server/kits.py); it runs in this page (see directEngine below). -->
-<script type="importmap">{"imports": {"manimator": "__MANIMATOR_SITE__/static/js/engine/KitApi.js"}}</script>
 <!-- The MCP App page (server/mcp.py): an AI chat shows it in a sandboxed frame and sends it the ShowAnimation
      tool's result, a scene plan, which the browser engine (loaded from the site) plays. -->
 <style>
@@ -426,31 +424,14 @@ const engineReady = import(`${SITE}/static/js/engine/index.js`)
   .then(({ createEngine }) => createEngine({ canvas, fontsUrl: `${SITE}/static/fonts` }));
 engineReady.catch(() => {});
 
-/** A package's kit.js as a module: from a blob: address, else a data: one, else the site by its sha256
- *  (/mcp/kit-js/), whichever the chat's policy lets run. */
-async function importKit(text, sha) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
-  try {
-    return await import(url);
-  } catch {
-    try {
-      return await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(text)}`);
-    } catch {
-      return import(`${SITE}/mcp/kit-js/${sha}.js`);
-    }
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-/** The engine for a scene with customizations (server/kits.py). Their code runs right in this page, beside the
- *  chat connection: the chat allows no nested frame for the site's sandbox (it blocked every one), and the owner
- *  chose this, as they write or review every package (the public gallery is reviewed before it lists one). Their
- *  code comes with the scene (`sources`). */
-async function directEngine(kits, sources) {
-  const [{ registerKits }, { createEngine }] = await Promise.all([
-    import(`${SITE}/static/js/engine/kits.js`), import(`${SITE}/static/js/engine/index.js`)]);
-  const replaced = await registerKits(kits, sources ?? {}, importKit);
+/** The engine for a scene with customizations (Python libraries, server/kits.py). Their Python runs right in this
+ *  page, beside the chat connection (the chat allows no nested frame for the site's sandbox), in Pyodide; their
+ *  files come with the scene (`libraries`). */
+async function directEngine(kits, libraries) {
+  const [{ registerKits }, { loadLibrary }, { createEngine }] = await Promise.all([
+    import(`${SITE}/static/js/engine/kits.js`), import(`${SITE}/static/js/code/Libraries.js`),
+    import(`${SITE}/static/js/engine/index.js`)]);
+  const replaced = await registerKits(kits, libraries ?? {}, loadLibrary);
   // Objects built under a class name that now means another package are stale: a fresh engine then.
   return replaced ? createEngine({ canvas, fontsUrl: `${SITE}/static/fonts` }) : engineReady;
 }

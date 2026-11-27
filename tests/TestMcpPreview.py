@@ -86,7 +86,7 @@ def test_a_clean_scene_shows_without_warnings(chat):
 
 
 def test_customizations_are_drawn_as_stand_ins_and_their_code_never_loads(tmp_path):
-    """The server never runs a package's code (server/kits.py): render.html registers stand-ins of its own."""
+    """The server never runs a customization's Python (server/kits.py): render.html registers stand-ins of its own."""
     from manimator.plan import scene_plan
     from manimator.registry.custom import kit_type
     from manimator.server.kits import KitStore
@@ -94,8 +94,8 @@ def test_customizations_are_drawn_as_stand_ins_and_their_code_never_loads(tmp_pa
     from tests.TestKits import package
 
     store = KitStore(tmp_path)
-    kit_id = store.add("u", "Ada", package("Battery"), 5)["id"]
-    battery, pop = kit_type(kit_id, 1), kit_type(kit_id, 1, "PopIn")
+    kit_id = store.add("u", "Ada", package(), 5)["id"]
+    battery, pop = kit_type(kit_id, 1, "Ring"), kit_type(kit_id, 1, "Pulse")
     s = Session(kits=lambda key: store.check_use("u", 10, key))
     sid = s.project.scenes[0].id
     cell = s.apply("add_mobject", {"scene_id": sid, "type": battery})
@@ -105,7 +105,7 @@ def test_customizations_are_drawn_as_stand_ins_and_their_code_never_loads(tmp_pa
     s.apply("add_play_step", {"scene_id": sid, "anim": pop, "target_id": cell})
     s.apply("add_play_step", {"scene_id": sid, "anim": "FadeIn", "target_id": dot})
     plan = scene_plan(s.project.scenes[0], s.project)
-    assert [k["class"] for k in plan["kits"]] == ["Battery", "PopIn"]
+    assert [k["class"] for k in plan["kits"]] == ["Ring", "Pulse"]
 
     r = Renderer(timeout=90)
     asked = []
@@ -119,5 +119,5 @@ def test_customizations_are_drawn_as_stand_ins_and_their_code_never_loads(tmp_pa
     assert len(result["frames"]) == 3
     seen = {o["id"] for o in result["frames"][-1]["objects"]}
     assert dot in seen  # placed next to the stand-in, drawn as usual
-    assert not [u for u in asked if "/api/" in u or "kit.js" in u]
+    assert not [u for u in asked if "/api/" in u or "pyodide" in u]
     assert all(u.startswith("http://render.manimator/") for u in asked)

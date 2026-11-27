@@ -49,7 +49,7 @@ from .web import Bucket, TooFast
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 APP_MIME = "text/html;profile=mcp-app"
 MAX_BODY = 1024 * 1024
-MAX_KIT_CODE = 1024 * 1024  # customizations' code sent with one clip (server/kits.py)
+MAX_KIT_CODE = 4 * 1024 * 1024  # customizations' packages sent with one clip (server/kits.py)
 PLAYER_FILE = Path(__file__).resolve().parent.parent / "web" / "mcp" / "player.html"
 VERSION = "1.0.0"
 
@@ -430,31 +430,29 @@ class McpServer:
 
     @staticmethod
     def _kit_code(plan: dict, ctx: dict | None) -> dict:
-        """kit.js of each customization the plan uses (type -> text), for the player's sandbox: it can't fetch them
-        (no cookies). Only versions this account may read, at most MAX_KIT_CODE in all. A version's code comes once,
-        under its first type: its other types (an object's animations) share it (the plan's js_sha256 says so)."""
+        """The package of each customization version the plan uses ("library:version" -> {package, requires,
+        files}), for the player, which runs their Python: it can't fetch them (no cookies). Only versions this
+        account may read, at most MAX_KIT_CODE in all."""
         ws = ctx["workspace"] if ctx else None
-        out, total, sent = {}, 0, set()
+        out, total = {}, 0
         for kit in plan.get("kits") or []:
             m = KIT_TYPE_RE.match(kit.get("type") or "")
             if ws is None or ws.kits is None or m is None:
                 continue
             kid, version = m.group(1), int(m.group(2))
-            if (kid, version) in sent:
+            key = f"{kid}:{version}"
+            if key in out or not ws.kits.readable(ws.owner_key, kid, version):
                 continue
-            sent.add((kid, version))
-            path = ws.kits.file(kid, version, "kit.js") if ws.kits.readable(ws.owner_key, kid, version) else None
-            if path is None:
-                continue
-            text = path.read_text(encoding="utf-8")
-            total += len(text)
-            if total > MAX_KIT_CODE:
+            manifest = ws.kits.library_manifest(kid, version)
+            files = ws.kits.library_files(kid, version)
+            total += sum(len(text) for text in files.values())
+            if manifest is None or total > MAX_KIT_CODE:
                 break
-            out[kit["type"]] = text
+            out[key] = {**manifest["library"], "id": kid, "version": version, "files": files}
         return out
 
     def _kits_for(self, plan: dict, ctx: dict | None) -> dict:
-        """The player's share of a result whose plan uses customizations: their code, by type."""
+        """The player's share of a result whose plan uses customizations: their packages, by version."""
         return {"kits": self._kit_code(plan, ctx)} if plan.get("kits") else {}
 
     @staticmethod
@@ -463,7 +461,7 @@ class McpServer:
         names = [k["class"] for k in plan.get("kits") or []]
         if not names:
             return ""
-        return (f" It uses customizations ({', '.join(names)}): the player runs their code to play them; if one "
+        return (f" It uses customizations ({', '.join(names)}): the player runs their Python to play them; if one "
                 "fails to load, the player says so.")
 
     @staticmethod
@@ -880,16 +878,6 @@ def mount_mcp(app: FastAPI, site_url: str = "", account=None,
         if reports.take():
             print("mcp host style: " + loggable(str(request.query_params.get("s") or "")[:900]), flush=True)
         return Response(status_code=204, headers=CORS)
-
-    @app.get("/mcp/kit-js/{sha}.js")
-    def kit_js(sha: str):
-        """A customization's kit.js by its sha256 (KitStore.js_by_sha), for the chat player."""
-        path = kits.js_by_sha(sha) if kits is not None and re.fullmatch(r"[0-9a-f]{64}", sha) else None
-        if path is None:
-            return Response(status_code=404, headers=CORS)
-        return Response(path.read_bytes(), media_type="text/javascript",
-                        headers={**CORS, "Cache-Control": "public, max-age=31536000, immutable",
-                                 "X-Content-Type-Options": "nosniff"})
 
     @app.get("/mcp/kit-frame")
     def kit_frame(request: Request):

@@ -4,8 +4,8 @@
       scene.py           every scene (manim -pqm scene.py Scene1)
       assets/            the uploaded pictures and SVG files the scenes show
       fonts/<family>/    the fonts the text uses, with their licenses (scene.py loads them: nothing to install)
-      customizations/    the custom objects and animations it uses (code packages, server/kits.py)
-      requirements.txt   the Manim version Manimator matches
+      <package>/         each customization it uses: its Python package (server/kits.py), with its license
+      requirements.txt   the Manim version Manimator matches, and what the customizations need
       README.txt         how to render it
 
 Only what the project uses goes in. Fonts are chosen the way the browser engine chooses them
@@ -119,20 +119,54 @@ def folder_name(name: str) -> str:
 
 
 def used_kits(project: Project) -> list[dict]:
-    """The packages (server/kits.py) the project uses that are available: each one's kit info, one per module (an
-    object's animations are in its module)."""
+    """The customizations (Python libraries, server/kits.py) the project uses that are available: each one's kit info,
+    one per package."""
     out: dict[str, dict] = {}
     for key in kit_types_in(project):
         spec = kit_spec(key)
         if spec is not None and spec.kit and not spec.blocked:
-            out.setdefault(spec.kit["module"], spec.kit)
+            out.setdefault(spec.kit["package"], spec.kit)
     return list(out.values())
 
 
 def _credit(k: dict) -> str:
-    """"Battery 1.2 by Ada (MIT)"."""
+    """"manimchem 0.6.0 by SavithOnline (MIT)"."""
     return (f"{k['name']} {k['label']}".rstrip() + f" by {k.get('author') or 'unknown'}"
             + (f" ({k['license']})" if k.get("license") else ""))
+
+
+_IMPORT = re.compile(r"^[ \t]*import[ \t]+([^\n#;]+)", re.M)
+_FROM = re.compile(r"^[ \t]*from[ \t]+([A-Za-z_][A-Za-z0-9_]*)[.A-Za-z0-9_]*[ \t]+import\b", re.M)
+
+
+def imported_packages(code: str) -> list[str]:
+    """The top-level packages a Python script imports (`import manimchem`, `from manimchem.twoD import x`), in order,
+    each once: those that are Python libraries the visitor has are loaded for it (KitStore.libraries)."""
+    names = []
+    for m in re.finditer(f"{_IMPORT.pattern}|{_FROM.pattern}", code, re.M):
+        if m.group(2):
+            names.append(m.group(2))
+            continue
+        for part in m.group(1).split(","):
+            words = part.split()  # "manimchem.twoD as mc"
+            if words:
+                top = words[0].split(".")[0]
+                if top.isidentifier():
+                    names.append(top)
+    return list(dict.fromkeys(names))
+
+
+def library_files(libraries: list[tuple[str, dict[str, str]]]) -> list[tuple[str, str]]:
+    """The files the code download adds for the Python libraries a script imports (KitStore.library_files of each),
+    next to scene.py so that `import <package>` finds them, and requirements.txt naming the packages they need
+    (`pip install -r requirements.txt`). `libraries`: [(what they need, as a list, files)]."""
+    out, needs = [], ["manim"]
+    for requires, files in libraries:
+        out += sorted(files.items())
+        needs += [r for r in requires if r not in needs]
+    if libraries:
+        out.append(("requirements.txt", "\n".join(needs) + "\n"))
+    return out
 
 
 def readme(project_name: str, project: Project, assets: list[str], families: list[str],
@@ -163,28 +197,30 @@ def readme(project_name: str, project: Project, assets: list[str], families: lis
     if families:
         lines.append("  fonts/             the fonts the text uses (scene.py loads them: nothing to install),")
         lines.append(f"                     each with its license: {', '.join(families)}")
+    for k in kits:
+        lines.append(f"  {(k['package'] + '/').ljust(19)}the customization {k['name']}: its Python package")
+    lines += ["  requirements.txt   the Manim version Manimator matches"
+              + (", and what the customizations need" if kits else ""), ""]
     if kits:
-        lines.append("  customizations/    the custom objects and animations the scenes use")
-    lines += ["  requirements.txt   the Manim version Manimator matches", ""]
-    if kits:
-        lines += ["Custom objects and animations",
-                  "These are code written by the people named below. Manim runs them on your computer like any",
-                  "Python program: read the files in customizations/ before you render if you don't know them.",
-                  *(f"  customizations/{k['module']}.py   {_credit(k)}" for k in kits), ""]
+        lines += ["Customizations",
+                  "These are Python packages written by the people named below. Manim runs them on your computer like",
+                  "any Python program: read their folders before you render if you don't know them.",
+                  *(f"  {(k['package'] + '/').ljust(19)}{_credit(k)}" for k in kits), ""]
     return "\n".join(lines)
 
 
 def export_zip(project: Project, project_name: str, asset_path: Callable[[str], Path | None],
-               kit_file: Callable[[str, int], Path | None] | None = None) -> tuple[str, bytes]:
+               package_files: Callable[[str, int], dict[str, str]] | None = None) -> tuple[str, bytes]:
     """The project as a zip that renders with Manim CE: (file name, bytes). `asset_path` finds an uploaded file by
-    its stored name (None if it is gone); `kit_file(package id, version)` a package's kit.py."""
+    its stored name (None if it is gone); `package_files(library id, version)` a customization's package folder
+    (KitStore.library_files: path -> text)."""
     root = folder_name(project_name)
     with codegen.asset_root("assets"):
         sources = [codegen.scene_source(scene, project) for scene in project.scenes]
         families = used_families(project, sources)
         source = codegen.project_source(project, "scene.py", bundled_fonts=bool(families))
     assets = [(name, path) for name in used_assets(project) if (path := asset_path(name)) is not None]
-    kits = [(k, path) for k in used_kits(project) if kit_file and (path := kit_file(k["id"], k["version"]))]
+    kits = [(k, files) for k in used_kits(project) if package_files and (files := package_files(k["id"], k["version"]))]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{root}/scene.py", source)
@@ -197,12 +233,12 @@ def export_zip(project: Project, project_name: str, asset_path: Callable[[str], 
             for lic in _LICENSES:
                 if (folder / lic).is_file() and f"{root}/fonts/{folder.name}/{lic}" not in z.namelist():
                     z.write(folder / lic, f"{root}/fonts/{folder.name}/{lic}")
-        if kits:
-            z.writestr(f"{root}/customizations/__init__.py", "# Custom objects and animations from Manimator\n")
-        for k, path in kits:
-            z.writestr(f"{root}/customizations/{k['module']}.py",
-                       f"# {_credit(k)}. A Manimator customization.\n" + path.read_text(encoding="utf-8"))
-        z.writestr(f"{root}/requirements.txt", f"{MANIM_REQUIREMENT}\n")
+        needs = [MANIM_REQUIREMENT]
+        for k, files in kits:
+            for name, text in sorted(files.items()):
+                z.writestr(f"{root}/{name}", text)
+            needs += [r for r in k.get("requires", []) if r not in needs]
+        z.writestr(f"{root}/requirements.txt", "\n".join(needs) + "\n")
         z.writestr(f"{root}/README.txt", readme(project_name, project, [n for n, _ in assets], families,
                                                 [k for k, _ in kits]))
     return f"{root}.zip", buf.getvalue()

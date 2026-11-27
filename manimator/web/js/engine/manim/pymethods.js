@@ -97,9 +97,24 @@ function spec(name) {
   return parsed.get(name);
 }
 
-/** obj.name(*args, **kwargs) */
-export function callMethod(obj, name, args = [], kwargs = {}) {
-  const fn = obj[name];
+/** How a method the engine calls as fn(...args) looks to Python: [positional arguments, keyword arguments] (a port
+ *  passes Python's keyword arguments in one trailing object). Used when the engine calls a Python override. */
+export function splitArgs(name, args) {
+  const s = spec(name);
+  const list = [...args];
+  if (SPECS[name] === "**") return [[], { ...(list[0] ?? {}) }];
+  let kw = {};
+  const plain = (v) => v !== null && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+  if (s?.hasKw && list.length && plain(list.at(-1))
+    && (s.pos.some((p) => p.startsWith("*")) || list.length > s.pos.length)) {
+    kw = Object.fromEntries(Object.entries(list.pop()).filter(([, v]) => v !== undefined));
+  }
+  while (list.length && list.at(-1) === undefined) list.pop();
+  return [list, kw];
+}
+
+/** obj.name(*args, **kwargs); `fn`: the function to call (another class's, for Python's super().name(...)). */
+export function callMethod(obj, name, args = [], kwargs = {}, fn = obj[name]) {
   if (typeof fn !== "function") throw new TypeError(`${obj.constructor.name} has no method ${name}`);
   const s = spec(name);
   if (SPECS[name] === "**") {

@@ -13,7 +13,7 @@ import { ANIMATIONS } from "../js/engine/anim/index.js";
 import { registerKitClass } from "../js/engine/kits.js";
 import { CLASSES } from "../js/engine/plan/names.js";
 
-// Customizations' code (server/kits.py) never runs on the server: each package's class name gets a stand-in of our
+// Customizations' Python (server/kits.py) never runs on the server: each class name gets a stand-in of our
 // own, an object that draws nothing or an animation that changes nothing (server/McpPreview.py says so).
 function standIns(kits = []) {
   for (const kit of kits) {
@@ -26,7 +26,7 @@ function standIns(kits = []) {
         __init__({ mobject = null } = {}) { return super.__init__({ mobject }); }
         interpolate_mobject() {}
       };
-    registerKitClass({ ...kit, js_sha256: "stand-in" }, Cls);
+    registerKitClass(kit, Cls, `${kit.type}:stand-in`);
   }
 }
 

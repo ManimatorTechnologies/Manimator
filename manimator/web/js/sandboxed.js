@@ -13,36 +13,44 @@ const BOOT_MS = 30000;
 const CALL_MS = 20000;
 const STUCK = "A customization stopped responding (it may loop forever), so it was stopped.";
 export const NOT_STARTED = "The customizations' sandbox didn't start.";
+// How long a request with customizations may take: the first one loads Python (Pyodide) and the library, which a
+// slow connection makes slow. Anything else that runs this long is stuck.
+const PYTHON_MS = 180000;
 
 const defaultFetchAsset = (name) => fetch(`/api/assets/${encodeURIComponent(name)}`, { credentials: "same-origin" });
 
-// kit.js texts, by address: a package version's file, which never changes (an object's animations share it)
-const kitTexts = new Map();
-function kitText(kit) {
-  if (!kitTexts.has(kit.js)) {
-    kitTexts.set(kit.js, fetch(kit.js, { credentials: "same-origin" }).then((r) => {
-      if (!r.ok) throw new Error(`${kit.class}: its code can't be loaded (${r.status})`);
-      return r.text();
-    }).catch((e) => {
-      kitTexts.delete(kit.js);
-      throw e;
-    }));
+const packages = new Map(); // "library:version" -> its package (a promise; versions never change)
+
+/** A customization version's package, {id, version, package, requires, files: {path: text}}
+ *  (server/api.py library_package). The Code view (codeview.js) gets its script's this way too. */
+export function libraryPackage(lib) {
+  const key = `${lib.id}:${lib.version}`;
+  if (!packages.has(key)) {
+    const p = fetch(`/api/libraries/${encodeURIComponent(lib.id)}/${Number(lib.version)}`,
+      { credentials: "same-origin" }).then(async (r) => {
+      if (!r.ok) throw new Error(`${lib.package ?? "A customization"} couldn't be loaded (${r.status}).`);
+      const body = await r.json();
+      return { id: lib.id, version: lib.version, package: String(body.package), requires: body.requires ?? [],
+        files: body.files ?? {} };
+    });
+    packages.set(key, p);
+    p.catch(() => packages.delete(key));
   }
-  return kitTexts.get(kit.js);
+  return packages.get(key);
 }
 
-/** {type: kit.js text} for the packages of `plans`: from `given` when the caller has them (the chat's player gets
- *  them with the scene, each version's once, under one of its types), else fetched from the site. */
-async function kitSources(plans, given = null) {
+/** {"library:version": package} for the customizations of `plans`: from `given` when the caller has them (the
+ *  chat's player gets them with the scene), else fetched from the site. */
+export async function kitSources(plans, given = null) {
   const out = {};
   for (const plan of plans) {
     for (const kit of plan?.kits ?? []) {
+      const key = `${kit.library}:${kit.version}`;
+      if (key in out) continue;
       if (given) {
-        const text = given[kit.type] ?? given[plan.kits.find((k) => k.js_sha256 === kit.js_sha256
-          && typeof given[k.type] === "string")?.type];
-        if (typeof text !== "string") throw new Error(`${kit.class}: its code didn't arrive`);
-        out[kit.type] = text;
-      } else out[kit.type] = await kitText(kit);
+        if (!given[key]) throw new Error(`${kit.class}: its library didn't arrive`);
+        out[key] = given[key];
+      } else out[key] = await libraryPackage({ id: kit.library, version: kit.version, package: kit.package });
     }
   }
   return out;
@@ -249,7 +257,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
       current = { plan, kits };
       const b = await frame();
       b.allow([plan]);
-      const shown = await b.call("show", { ...current, draw }, 60000);
+      const shown = await b.call("show", { ...current, draw }, usesKits(plan) ? PYTHON_MS : 60000);
       if (mine !== token || !shown) return null;
       stopPlayer();
       duration = Number(shown.duration) || 0;
@@ -353,7 +361,7 @@ export async function openSandbox({ fetchAsset = defaultFetchAsset } = {}) {
     async thumbnail(plan) {
       const kits = await kitSources([plan]);
       box.allow([plan]);
-      const png = await box.call("thumbnail", { plan, kits }, 60000);
+      const png = await box.call("thumbnail", { plan, kits }, usesKits(plan) ? PYTHON_MS : 60000);
       if (!(png instanceof Blob)) throw new Error("The sandbox sent no picture.");
       return png;
     },

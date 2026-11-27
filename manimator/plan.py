@@ -19,6 +19,7 @@ from .model.ops import (
 )
 from .model.project import WAIT, Project, Scene
 from .registry import MOBJECTS
+from .registry.custom import KIT_TYPE_RE
 from .registry.scenes import FIXED_IN_FRAME, FIXED_ORIENTATION, FOREGROUND, LINEAR
 
 PLAN_VERSION = 1
@@ -129,22 +130,31 @@ def scene_plan(scene: Scene, project: Project) -> dict:
 
 
 def scene_kits(scene: Scene) -> list[dict]:
-    """The packages (server/kits.py) whose code the browser engine needs for this scene: each available custom type
-    it uses, with where its JavaScript is (GET /api/kits/<id>/<version>/kit.js), the file's hash, and which of its
-    exports the class is (format 2; a first-format package's is its default export, and its entries stay as they
-    were, so plans that use it keep their hashes)."""
-    single = Project(scenes=[scene])
+    """The customizations (Python libraries, server/kits.py) the browser engine needs for this scene: each available
+    custom type it uses, with its class, whether it is an object or an animation, and the library version whose
+    package makes it (GET /api/libraries/<library>/<version>)."""
+    return _kit_entries(kit_types_in(Project(scenes=[scene])))
+
+
+def project_kit_versions(project: Project) -> list[tuple[str, int]]:
+    """The package versions the project's scenes use, [(package id, version)], in order of first use."""
     out = []
-    for key in kit_types_in(single):
+    for key in kit_types_in(project):
+        found = KIT_TYPE_RE.match(key)
+        out.append((found.group(1), int(found.group(2))))
+    return list(dict.fromkeys(out))
+
+
+def _kit_entries(keys) -> list[dict]:
+    """Each available custom type of `keys`, as the engine registers it (web/js/engine/kits.js)."""
+    out = []
+    for key in keys:
         spec = kit_spec(key)
         if spec is None or spec.blocked or not spec.kit:
             continue
         k = spec.kit
-        entry = {"type": key, "class": k["class"], "kind": k["kind"], "js_sha256": k.get("js_sha256", ""),
-                 "js": f"/api/kits/{k['id']}/{k['version']}/kit.js"}
-        if k.get("export", "default") != "default":
-            entry["export"] = k["export"]
-        out.append(entry)
+        out.append({"type": key, "class": k["class"], "kind": k["kind"], "library": k["id"], "version": k["version"],
+                    "package": k["package"]})
     return out
 
 

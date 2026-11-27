@@ -160,28 +160,44 @@ export function save() {
   status(`Downloaded ${filename}.`, "ok");
 }
 
-/** The project as a zip that renders with Manim: scene.py with the pictures and fonts it uses, and a README. When it
- *  uses other people's customizations, their Python comes with it: say so first. */
+/** The project as a zip that renders with Manim: scene.py with the pictures and fonts it uses, and a README (in the
+ *  Code view: the script with its data files and the customizations it imports). When it uses other people's
+ *  customizations, their Python comes with it: say so first. */
 export async function exportPython() {
-  const { codeViewOn } = await import("./codeview.js");
-  if (codeViewOn()) { // the script and its data files
-    const zip = `${store.server.name.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 60) || "project"}.zip`;
-    downloadFromServer("/api/file/code.zip", zip);
-    status(`Downloaded ${zip}: scene.py and its data files. Render with Manim: manim -pq${project().settings.quality} scene.py`, "ok");
-    return;
+  const { codeViewOn, saveCode } = await import("./codeview.js");
+  const code = codeViewOn();
+  let others;
+  let withKits = false;
+  if (code) { // the saved script decides which customizations go in (server/api.py script_kits)
+    try {
+      await saveCode();
+      const res = await get("/api/code/kits");
+      others = Array.isArray(res.others) ? res.others.map(String) : [];
+      withKits = Array.isArray(res.libraries) && res.libraries.length > 0;
+    } catch (err) {
+      status(err.message, "error");
+      return;
+    }
+  } else {
+    const kits = store.server?.kits ?? {};
+    others = [...new Map([...(kits.mobjects ?? []), ...(kits.animations ?? [])]
+      .filter((s) => s.kit && s.kit.mine === false && !s.blocked)
+      .map((s) => [s.kit.id, `${s.kit.name} by ${s.kit.author || "someone"}`])).values()];
   }
-  const kits = store.server?.kits ?? {};
-  const others = new Map([...(kits.mobjects ?? []), ...(kits.animations ?? [])]
-    .filter((s) => s.kit && s.kit.mine === false && !s.blocked)
-    .map((s) => [s.kit.id, `${s.kit.name} by ${s.kit.author || "someone"}`]));
-  if (others.size) {
-    const ok = await confirmDialog({ title: "This project uses other people's code",
-      message: `${[...others.values()].join(", ")}.\n\nThe download has their Python code in its customizations folder. `
+  if (others.length) {
+    const ok = await confirmDialog({ title: `This ${code ? "script" : "project"} uses other people's code`,
+      message: `${others.join(", ")}.\n\nThe download has their Python packages next to scene.py. `
         + "Manim runs it on your computer when you render, like any program: read it first if you don't know it.",
       ok: "Download" });
     if (!ok) return;
   }
   const filename = `${store.server.name.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 60) || "project"}.zip`;
+  if (code) {
+    downloadFromServer("/api/file/code.zip", filename);
+    status(`Downloaded ${filename}: scene.py${withKits ? ", its data files and customizations" : " and its data files"}. `
+      + `Render with Manim: manim -pq${project().settings.quality} scene.py`, "ok");
+    return;
+  }
   downloadFromServer("/api/file/export.zip", filename);
   status(`Downloaded ${filename}. Unzip it and render with Manim: manim -pq${project().settings.quality} scene.py ${scene().name}`, "ok");
 }

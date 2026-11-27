@@ -1,30 +1,29 @@
-"""Customizations: custom objects and their animations, uploaded as code packages (.manimkit).
+"""Customizations: Python libraries, uploaded as .manimkit files or added from the gallery.
 
-A package is one object and the animations made for it (none or more), in a zip:
-    manifest.json   what it is: {"manimkit": 2, "name", "version", "description", "license",
-                    "object": {"class", "style", "params": [...]},
+A customization is a Python package written in plain Manim, in a zip:
+    manifest.json   what it is: {"manimkit": 3, "name", "version", "description", "license", "author",
+                    "library": {"package": "manimchem", "requires": ["networkx"]},
+                    "objects": [{"class", "name", "description", "style", "params": [...]}, ...],
                     "animations": [{"class", "name", "description", "params", "introducer", "remover",
-                                    "run_time"}, ...]}
-    kit.js          the browser engine's version: `export class <class> extends ...` for each class, importing only
-                    from "manimator" (web/js/engine/KitApi.js). On the site it runs only in the sandboxed frame
-                    (web/sandbox/); the chat player (web/mcp/player.html) runs it in its own page, as chats allow no
-                    nested frame.
-    kit.py          the Manim CE version, for the zip download (manimator/export.py): `class <class>(...)` for each.
-    README.md       optional.
+                                    "run_time", "only": [object classes]}, ...]}
+    <package>/      the package: __init__.py, more .py files, and the text data files it reads
+    README.md       optional; LICENSE(.md/.txt) optional, and goes with the package into downloads.
 
-The object is the type "kit:<id>:<version>", each animation "kit:<id>:<version>:<class>", and an animation plays only
-on its own package's object (AnimSpec.only). Packages uploaded before format 2 held one class, an object or an
-animation for any object ({"manimkit": 1, "kind", "class", "params", ...} at the top level, `export default` in
-kit.js): those versions still load and play, but new uploads must be format 2.
+Code view scripts import it by its name (`from manimchem import *`). "objects" and "animations" are the classes the
+visual editor offers, with the settings it shows: each object is the type "kit:<id>:<version>:<Class>" and each
+animation too (it plays only on the objects its "only" names, or on any object). Both run the package's Python in
+the visitor's browser (Pyodide, on Manimator's own `manim` module, web/js/code/manim.py): the editor's sandbox
+(web/sandbox/) builds the objects by calling the classes with their settings. The Python download puts the package
+next to scene.py, where real Manim runs it. `requires`: Pyodide packages it imports (PYODIDE_PACKAGES).
 
-The server never runs package code: kit.py is only parsed (ast) to check it defines the classes, kit.js only read.
-Each version a user uploads is kept for good (a project pins "kit:<id>:<version>"), so a project never breaks
-because its author changed or deleted the package: deleting one only takes it off the lists. Every version's classes
-are specs in MOBJECTS and ANIMATIONS (registry/custom.py) from the moment the server starts.
+The server never runs package code: its .py files are only parsed (ast). Each version is kept until no project uses
+it (a project pins "kit:<id>:<version>:<Class>"), so a project never breaks because its author changed the package.
+Every version's classes are specs in MOBJECTS and ANIMATIONS (registry/custom.py) from the moment the server starts.
 
 Uploads stay with the account that made them. The gallery's packages come from a GitHub repository instead
-(server/github.py: one folder per package, added there with a pull request), owned by "repo:<owner>/<name>",
-which no account is, and credited to the GitHub user their manifest names as "author".
+(server/github.py: Libraries/<Name>/, added there with a pull request), owned by "repo:<owner>/<name>", which no
+account is, and credited to the GitHub user their manifest names as "author". Customizations of the earlier formats
+(an object written twice, in kit.js and kit.py) are deleted when the store opens (KitStore._purge_old).
 """
 
 from __future__ import annotations
@@ -39,6 +38,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 import zipfile
@@ -55,39 +55,43 @@ from ..registry.params import (
 from ..registry.reserved import MANIM_NAMES
 from .session import OpError, coerce
 
-FORMAT = 2  # manifest.json's "manimkit": an object and its animations
-OLD_FORMAT = 1  # one object or one animation: versions stored before format 2 load, uploads don't
-UPLOAD_FORMATS = (FORMAT,)
+FORMAT = 3  # manifest.json's "manimkit": a Python library
 SUFFIX = ".manimkit"
-MAX_PACKAGE = 1024 * 1024  # the .manimkit file
-MAX_UNPACKED = 2 * 1024 * 1024
-FILE_LIMITS = {"manifest.json": 64 * 1024, "kit.js": 256 * 1024, "kit.py": 256 * 1024, "README.md": 64 * 1024}
-REQUIRED = ("manifest.json", "kit.js", "kit.py")
-KINDS = ("object", "animation")
+LIBRARY = "library"
 STYLES = {"none": NONE, "shape": SHAPE, "line": LINE, "text": TEXTISH}
 PARAM_KINDS = (FLOAT, INT, BOOL, COLOR, STR, TEXT, DIRECTION, ENUM, ANGLE, POINT, VECTOR, FONT)
 MAX_PARAMS = 20
-MAX_ANIMATIONS = 10
+MAX_OBJECTS = 20
+MAX_ANIMATIONS = 20
 DESCRIPTION_WORDS = 25  # the package's description, shown whole on its card
 CLASS_RE = re.compile(r"^[A-Z][A-Za-z0-9]{0,39}$")
 PARAM_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-# Arguments a package's class mustn't take as settings: Manim passes or uses these itself.
+# Arguments a class mustn't take as settings: Manim passes or uses these itself.
 RESERVED_PARAMS = {"mobject", "mobjects", "run_time", "rate_func", "lag_ratio", "name", "self", "args", "kwargs",
                    "target", "dim", "z_index", "introducer", "remover", "suspend_mobject_updating"}
-MANIFEST_FIELDS = {"manimkit", "name", "version", "description", "license", "author", "object", "animations"}
+MANIFEST_FIELDS = {"manimkit", "name", "version", "description", "license", "author", LIBRARY, "objects",
+                   "animations"}
+OBJECT_FIELDS = {"class", "name", "description", "style", "params"}
+ANIMATION_FIELDS = {"class", "name", "description", "params", "introducer", "remover", "run_time", "only"}
 AUTHOR_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")  # a GitHub user name
 REPO_OWNER = "repo:"  # a repository's packages are owned by "repo:<owner>/<name>" (no account's key looks like it)
 GITHUB = "https://github.com"
-OBJECT_FIELDS = {"class", "style", "params"}
-ANIMATION_FIELDS = {"class", "name", "description", "params", "introducer", "remover", "run_time"}
-OLD_MANIFEST_FIELDS = {"manimkit", "name", "kind", "class", "version", "description", "license", "params", "style",
-                       "introducer", "remover", "run_time"}
 _JUNK = re.compile(r"(^|/)(__MACOSX/|\.DS_Store$|Thumbs\.db$|desktop\.ini$)")
-# import "x" / import a, { b } from "x" / export { a } from "x" / export * from "x"
-_STATIC_IMPORT = re.compile(r"""(?:^|[;\n])\s*(?:import\s*(?:[\w*${}\s,]+?\s*from\s*)?|export\s*[\w*${}\s,]+?\s*from\s*)"""
-                            r"""["']([^"'\n]+)["']""")
-_DYNAMIC_IMPORT = re.compile(r"""\bimport\s*\(""")
-_DEFAULT_EXPORT = re.compile(r"\bexport\s+default\b")
+MAX_PACKAGE = 4 * 1024 * 1024  # the .manimkit file
+MAX_UNPACKED = 12 * 1024 * 1024
+MAX_FILE = 2 * 1024 * 1024
+MAX_FILES = 400
+TOP_FILES = {"manifest.json": 64 * 1024, "README.md": 64 * 1024, "LICENSE": 64 * 1024, "LICENSE.md": 64 * 1024,
+             "LICENSE.txt": 64 * 1024}
+PACKAGE_SUFFIXES = (".py", ".csv", ".tsv", ".json", ".txt", ".md", ".mol", ".sdf", ".xml", ".dat")
+PART_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")
+PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+# what a library may ask the browser's Python to load first (Pyodide 0.26.4's own packages)
+PYODIDE_PACKAGES = ("biopython", "mpmath", "networkx", "pandas", "pillow", "pyyaml", "regex", "scipy", "shapely", "sympy")
+# import names a library can't take: Python's own modules, the Code view's and the packages above (by import name)
+RESERVED_PACKAGES = {"manim", "manimlib", "customizations", "numpy", "np", "js", "pyodide", "pyodide_js", "micropip",
+                     "_manimator", "scene", "networkx", "pandas", "scipy", "sympy", "mpmath", "PIL", "yaml", "regex",
+                     "shapely", "Bio", "pytest", "setuptools", "pip"}
 STATUSES = ("private", "pending", "public", "rejected", "taken_down")  # pending, rejected: from when uploads were reviewed
 
 
@@ -99,36 +103,37 @@ class KitError(OpError):
 
 
 def read_package(data: bytes) -> dict[str, str]:
-    """The package's files (name -> text), checked for size and shape. Nothing in it is run or written out under
-    its own name: only the known file names are taken."""
+    """The package's files (path -> text), checked for size and shape: manifest.json, README.md, its license and its
+    package folder. Nothing in it is run or written out under a name it chose that isn't checked (_path)."""
     if not data:
         raise KitError("That file is empty.")
     if len(data) > MAX_PACKAGE:
-        raise KitError(f"A {SUFFIX} file can be up to {MAX_PACKAGE // 1024} KB.")
+        raise KitError(f"A {SUFFIX} file can be up to {MAX_PACKAGE // (1024 * 1024)} MB.")
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
         entries = [i for i in z.infolist() if not i.is_dir() and not _JUNK.search(i.filename.replace("\\", "/"))]
     except (zipfile.BadZipFile, ValueError, OSError):
         raise KitError(f"That isn't a {SUFFIX} file (it must be a zip).") from None
-    if len(entries) > 8:
-        raise KitError(f"A {SUFFIX} file holds only {', '.join(FILE_LIMITS)}.")
+    if len(entries) > MAX_FILES:
+        raise KitError(f"A {SUFFIX} file holds up to {MAX_FILES} files.")
     names = [i.filename.replace("\\", "/") for i in entries]
     tops = {n.split("/", 1)[0] for n in names}
-    prefix = f"{next(iter(tops))}/" if len(tops) == 1 and all("/" in n for n in names) else ""  # one folder zipped
+    one_folder = len(tops) == 1 and all("/" in n for n in names) and "manifest.json" not in tops
+    prefix = f"{next(iter(tops))}/" if one_folder and entries else ""  # one folder zipped
     files: dict[str, str] = {}
     total = 0
     for info, name in zip(entries, names):
-        rel = name[len(prefix):]
-        if rel not in FILE_LIMITS:
-            raise KitError(f"Unexpected file {name[:80]!r}: a {SUFFIX} file holds only {', '.join(FILE_LIMITS)}.")
+        rel = _path(name[len(prefix):])
         if rel in files:
             raise KitError(f"{rel} is in the package twice.")
         if info.flag_bits & 0x1 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise KitError(f"{rel} is encrypted or packed in a way {SUFFIX} files can't use.")
-        limit = FILE_LIMITS[rel]
+        limit = TOP_FILES.get(rel, MAX_FILE)
         total += info.file_size
-        if info.file_size > limit or total > MAX_UNPACKED:
+        if info.file_size > limit:
             raise KitError(f"{rel} is too large (up to {limit // 1024} KB).")
+        if total > MAX_UNPACKED:
+            raise KitError(f"A package's files can be up to {MAX_UNPACKED // (1024 * 1024)} MB in all.")
         try:
             with z.open(info) as f:
                 raw = f.read(limit + 1)
@@ -136,14 +141,32 @@ def read_package(data: bytes) -> dict[str, str]:
             raise KitError(f"{rel} can't be read from the zip.") from None
         if len(raw) > limit:
             raise KitError(f"{rel} is too large (up to {limit // 1024} KB).")
-        try:
-            files[rel] = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise KitError(f"{rel} must be UTF-8 text.") from None
-    missing = [r for r in REQUIRED if r not in files]
-    if missing:
-        raise KitError(f"The package needs {', '.join(missing)}.")
+        files[rel] = _text_file(rel, raw)
+    if "manifest.json" not in files:
+        raise KitError("The package needs its manifest.json.")
     return files
+
+
+def _path(name: str) -> str:
+    """A package file's path, checked: plain names in folders (no "..", no hidden files), a known kind of file."""
+    parts = name.split("/")
+    if len(parts) > 8 or not all(PART_RE.match(part) and not part.startswith(".") for part in parts):
+        raise KitError(f"Unexpected file {name[:80]!r}: use plain file and folder names.")
+    if len(parts) == 1:
+        if name not in TOP_FILES:
+            raise KitError(f"Unexpected file {name[:80]!r}: next to manifest.json a customization holds only its "
+                           "package folder, README.md and its license.")
+    elif not name.lower().endswith(PACKAGE_SUFFIXES) or "__pycache__" in parts:
+        raise KitError(f"Unexpected file {name[:80]!r}: a package holds Python and text data files "
+                       f"({', '.join(PACKAGE_SUFFIXES)}).")
+    return name
+
+
+def _text_file(name: str, raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise KitError(f"{name[:80]} must be UTF-8 text.") from None
 
 
 def read_folder(raw: dict[str, bytes]) -> dict[str, str]:
@@ -152,19 +175,17 @@ def read_folder(raw: dict[str, bytes]) -> dict[str, str]:
     files: dict[str, str] = {}
     total = 0
     for name, data in sorted(raw.items()):
-        limit = FILE_LIMITS.get(name)
-        if limit is None:
-            continue
-        total += len(data)
-        if len(data) > limit or total > MAX_UNPACKED:
-            raise KitError(f"{name} is too large (up to {limit // 1024} KB).")
         try:
-            files[name] = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise KitError(f"{name} must be UTF-8 text.") from None
-    missing = [r for r in REQUIRED if r not in files]
-    if missing:
-        raise KitError(f"The package needs {', '.join(missing)}.")
+            rel = _path(name)
+        except KitError:
+            continue
+        limit = TOP_FILES.get(rel, MAX_FILE)
+        total += len(data)
+        if len(data) > limit or total > MAX_UNPACKED or len(files) >= MAX_FILES:
+            raise KitError(f"{rel} is too large (up to {limit // 1024} KB), or the package is.")
+        files[rel] = _text_file(rel, data)
+    if "manifest.json" not in files:
+        raise KitError("The package needs its manifest.json.")
     return files
 
 
@@ -328,116 +349,113 @@ def _author(value) -> str:
 
 def read_manifest(text: str, taken_names=frozenset(), stored: bool = False) -> dict:
     """The manifest, checked: {"format", "name", "version", "description", "license", "author",
-    "object": {"class", "style", "params" (Params)} or None, "animations": [{"class", "name", "description",
-    "params", "introducer", "remover", "run_time"}], "classes": every class name, the object's first}.
-    `taken_names`: classes the uploader's other packages have. `stored`: a version kept from before, which may be in
-    the first format (one object, or one animation for any object: "object" None)."""
+    "library": {"package", "requires"}, "objects": [{"class", "name", "description", "style", "params" (Params)}],
+    "animations": [{"class", "name", "description", "params", "introducer", "remover", "run_time", "only"}],
+    "classes": every class name, objects first}. `taken_names`: classes the uploader's other packages have.
+    `stored`: a version kept from before (its description may be longer)."""
     try:
         raw = json.loads(text)
     except ValueError as e:
         raise KitError(f"manifest.json isn't valid JSON ({e}).") from None
     if not isinstance(raw, dict):
         raise KitError("manifest.json must be a JSON object.")
-    form = raw.get("manimkit")
-    if form == OLD_FORMAT and (stored or OLD_FORMAT in UPLOAD_FORMATS):
-        return _read_old_manifest(raw, taken_names)
-    if form != FORMAT:
-        hint = (" The first format (one object or one animation on its own) isn't uploaded any more: put the object "
-                "in \"object\" and the animations made for it in \"animations\"." if form == OLD_FORMAT else "")
-        raise KitError(f"manifest.json: \"manimkit\" must be {FORMAT} (this version of the format).{hint}")
+    if raw.get("manimkit") != FORMAT or not isinstance(raw.get(LIBRARY), dict):
+        raise KitError(f"manifest.json: a customization is a Python library: \"manimkit\": {FORMAT}, with "
+                       "\"library\": {\"package\": \"manimchem\"} and the \"objects\" and \"animations\" the editor "
+                       "offers.")
     _fields(raw, MANIFEST_FIELDS, "")
-    obj = raw.get("object")
-    if not isinstance(obj, dict):
-        raise KitError("manifest.json: give the \"object\": {\"class\": \"Battery\", \"params\": [...]}. Every "
-                       "customization is one object, with the animations made for it in \"animations\".")
-    _fields(obj, OBJECT_FIELDS, "object: ")
-    taken = set(taken_names)
-    cls = _class(obj.get("class"), "object.class", taken)
-    taken.add(cls)
+    lib = raw[LIBRARY]
+    _fields(lib, {"package", "requires"}, "library: ")
+    package = lib.get("package")
+    if not isinstance(package, str) or not PACKAGE_RE.match(package) or keyword.iskeyword(package):
+        raise KitError("manifest.json: library.package must be the name scripts import it by, like \"manimchem\".")
+    if package in RESERVED_PACKAGES or package in sys.stdlib_module_names:
+        raise KitError(f"manifest.json: library.package can't be {package!r}: Python or Manimator uses that name.")
+    requires = lib.get("requires") or []
+    if not isinstance(requires, list) or not all(isinstance(r, str) for r in requires) or len(requires) > 10:
+        raise KitError("manifest.json: library.requires must be a list of package names.")
+    unknown = [r for r in requires if r not in PYODIDE_PACKAGES]
+    if unknown:
+        raise KitError(f"manifest.json: library.requires can name only {', '.join(PYODIDE_PACKAGES)} (the browser's "
+                       f"Python has those), not {unknown[0][:40]!r}.")
     out = {"format": FORMAT, "name": _text(raw.get("name"), "name", 40, required=True),
            "version": _text(raw.get("version") or "1.0", "version", 20),
            "description": _description(raw.get("description"), stored),
            "license": _text(raw.get("license"), "license", 60), "author": _author(raw.get("author")),
-           "object": {"class": cls, "style": _style(obj, "object."), "params": _params(obj.get("params"),
-                                                                                         "object.params")},
-           "animations": []}
-    animations = raw.get("animations")
-    animations = [] if animations is None else animations
+           LIBRARY: {"package": package, "requires": sorted(set(requires))}, "objects": [], "animations": []}
+    taken = set(taken_names)
+    objects = raw.get("objects") or []
+    if not isinstance(objects, list) or len(objects) > MAX_OBJECTS:
+        raise KitError(f"manifest.json: \"objects\" must be a list of up to {MAX_OBJECTS} objects.")
+    for i, o in enumerate(objects):
+        where = f"objects[{i}]"
+        if not isinstance(o, dict):
+            raise KitError(f"manifest.json: {where} must be an object like {{\"class\": \"BohrAtom\", \"params\": []}}.")
+        _fields(o, OBJECT_FIELDS, f"{where}: ")
+        cls = _class(o.get("class"), f"{where}.class", taken)
+        taken.add(cls)
+        out["objects"].append({"class": cls, "name": _text(o.get("name"), f"{where}.name", 40) or _spaced(cls),
+                               "description": _text(o.get("description"), f"{where}.description", 200),
+                               "style": _style(o, f"{where}."), "params": _params(o.get("params"), f"{where}.params")})
+    object_classes = [o["class"] for o in out["objects"]]
+    animations = raw.get("animations") or []
     if not isinstance(animations, list) or len(animations) > MAX_ANIMATIONS:
         raise KitError(f"manifest.json: \"animations\" must be a list of up to {MAX_ANIMATIONS} animations.")
     for i, a in enumerate(animations):
         where = f"animations[{i}]"
         if not isinstance(a, dict):
-            raise KitError(f"manifest.json: {where} must be an object like {{\"class\": \"PopIn\", \"params\": []}}.")
+            raise KitError(f"manifest.json: {where} must be an object like {{\"class\": \"Spin\", \"params\": []}}.")
         _fields(a, ANIMATION_FIELDS, f"{where}: ")
-        name = _class(a.get("class"), f"{where}.class", taken)
-        taken.add(name)
-        out["animations"].append(_animation(
-            a, f"{where}.", name, _text(a.get("name"), f"{where}.name", 40) or _spaced(name),
-            _text(a.get("description"), f"{where}.description", 200), _params(a.get("params"), f"{where}.params")))
-    out["classes"] = [cls, *(a["class"] for a in out["animations"])]
+        cls = _class(a.get("class"), f"{where}.class", taken)
+        taken.add(cls)
+        only = a.get("only") or []
+        if not isinstance(only, list) or any(c not in object_classes for c in only):
+            raise KitError(f"manifest.json: {where}.only must list classes from \"objects\" (or be left out: it plays "
+                           "on any object).")
+        anim = _animation(a, f"{where}.", cls, _text(a.get("name"), f"{where}.name", 40) or _spaced(cls),
+                          _text(a.get("description"), f"{where}.description", 200),
+                          _params(a.get("params"), f"{where}.params"))
+        anim["only"] = list(dict.fromkeys(only))
+        out["animations"].append(anim)
+    out["classes"] = [*object_classes, *(a["class"] for a in out["animations"])]
     return out
 
 
-def _read_old_manifest(raw: dict, taken_names) -> dict:
-    """A first-format manifest (one class), in read_manifest's shape."""
-    _fields(raw, OLD_MANIFEST_FIELDS, "")
-    kind = raw.get("kind")
-    if kind not in KINDS:
-        raise KitError("manifest.json: \"kind\" must be \"object\" or \"animation\".")
-    cls = _class(raw.get("class"), "\"class\"", taken_names)
-    params = _params(raw.get("params"), "params")
-    out = {"format": OLD_FORMAT, "name": _text(raw.get("name"), "name", 40, required=True),
-           "version": _text(raw.get("version") or "1.0", "version", 20),
-           "description": _text(raw.get("description"), "description", 200),
-           "license": _text(raw.get("license"), "license", 60), "author": "", "object": None, "animations": [],
-           "classes": [cls]}
-    if kind == "object":
-        if any(k in raw for k in ("introducer", "remover", "run_time")):
-            raise KitError("manifest.json: \"introducer\", \"remover\" and \"run_time\" are for animations.")
-        out["object"] = {"class": cls, "style": _style(raw, ""), "params": params}
-    else:
-        if "style" in raw:
-            raise KitError("manifest.json: \"style\" is for objects.")
-        out["animations"].append(_animation(raw, "", cls, out["name"], out["description"], params))
+def defined_classes(files: dict[str, str]) -> set[str]:
+    """The classes a package's .py files define (parsed, never run)."""
+    out: set[str] = set()
+    for name, text in files.items():
+        if name.endswith(".py"):
+            try:
+                tree = ast.parse(text, filename=name)
+            except SyntaxError as e:
+                raise KitError(f"{name} has a syntax error on line {e.lineno}: {e.msg}.") from None
+            except (RecursionError, MemoryError, ValueError):
+                raise KitError(f"{name} can't be read.") from None
+            out |= {n.name for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
     return out
 
 
-def check_python(source: str, classes) -> None:
-    """kit.py must parse and define the classes at its top level. It is parsed, never run."""
-    try:
-        tree = ast.parse(source, filename="kit.py")
-    except SyntaxError as e:
-        raise KitError(f"kit.py has a syntax error on line {e.lineno}: {e.msg}.") from None
-    except (RecursionError, MemoryError, ValueError):
-        raise KitError("kit.py can't be read.") from None
-    defined = {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
-    for cls in [classes] if isinstance(classes, str) else classes:
+def check_package(files: dict[str, str], manifest: dict) -> None:
+    """The package folder must hold its __init__.py, every .py file must parse, and the package must define each
+    class the manifest offers the editor."""
+    package = manifest[LIBRARY]["package"]
+    if f"{package}/__init__.py" not in files:
+        raise KitError(f"The customization needs its package folder {package}/ with {package}/__init__.py "
+                       "(manifest.json names the package).")
+    stray = [n for n in files if "/" in n and not n.startswith(f"{package}/")]
+    if stray:
+        raise KitError(f"Unexpected file {stray[0][:80]!r}: a customization holds one package folder, {package}/.")
+    defined = defined_classes(files)
+    for cls in manifest["classes"]:
         if cls not in defined:
-            raise KitError(f"kit.py must define class {cls} at the top level (as manifest.json names it).")
+            raise KitError(f"The package must define class {cls} (manifest.json offers it to the editor).")
 
 
-def check_javascript(source: str, classes=None) -> None:
-    """kit.js may import only from "manimator" (it runs in a sandbox that has nothing else) and must export each
-    class by its name (`classes`; None: the first format's one class, as its default export)."""
-    for spec in _STATIC_IMPORT.findall(source):
-        if spec != "manimator":
-            raise KitError(f"kit.js imports {spec[:60]!r}: packages may import only from \"manimator\".")
-    if _DYNAMIC_IMPORT.search(source):
-        raise KitError("kit.js can't use import(): packages may import only from \"manimator\".")
-    if classes is None:
-        if not _DEFAULT_EXPORT.search(source):
-            raise KitError("kit.js must `export default` its class.")
-        return
-    for cls in classes:
-        if not re.search(rf"\bexport\s+class\s+{cls}\b|\bexport\s*{{[^}}]*\b{cls}\b[^}}]*}}", source):
-            raise KitError(f"kit.js must export class {cls} by its name: `export class {cls} extends ...`.")
-
-
-def module_name(cls: str) -> str:
-    """The Python module a class goes in, in the zip's customizations folder: "PopIn" -> "pop_in"."""
-    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", cls).lower()
-    return name if not keyword.iskeyword(name) and name not in ("manim", "customizations") else f"{name}_kit"
+def object_name(cls: str) -> str:
+    """The variable name for new objects of a class: "BohrAtom" -> "bohr_atom"."""
+    name = re.sub(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[0-9])(?=[A-Z][a-z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", cls).lower()
+    return name if not keyword.iskeyword(name) else f"{name}_object"
 
 
 # ---------------------------------------------------------------------- specs
@@ -451,33 +469,35 @@ def _blocked(_a):
     raise Unavailable(UNAVAILABLE)
 
 
+def _passed(params) -> tuple:
+    """A class's settings, each passed to it even at its default: the manifest's defaults are what the editor shows,
+    and the class's own may differ."""
+    return tuple(replace(p, emit_default=True) for p in params)
+
+
 def make_specs(kit: dict, version: int, manifest: dict, meta: dict, blocked: bool = False) -> list:
-    """The specs a package version adds to the registry: its object's MobjectSpec, then an AnimSpec for each of its
-    animations, which play only on that object. (A first-format version: its one class's spec, under the plain
-    "kit:<id>:<version>"; an animation of those plays on any object.)"""
-    old = manifest["format"] == OLD_FORMAT
-    module = module_name(manifest["classes"][0])
+    """The specs a package version adds to the registry: a MobjectSpec for each object it offers the editor, then an
+    AnimSpec for each animation (which plays only on the objects its "only" names, or on any)."""
+    package = manifest[LIBRARY]["package"]
     info = {"id": kit["id"], "version": version, "label": manifest["version"], "name": manifest["name"],
-            "module": module, "author": kit["owner_name"], "license": manifest["license"], **meta}
+            "module": package, "package": package, "requires": manifest[LIBRARY]["requires"],
+            "author": kit["owner_name"], "license": manifest["license"], **meta}
     out = []
-    obj = manifest["object"]
-    owner = kit_type(kit["id"], version) if obj else None
-    if obj:
+    for o in manifest["objects"]:
         # no style set at first: the package's own colors show until the user picks others
-        out.append(MobjectSpec(owner, "Custom", "✦", module, STYLES[obj["style"]], {}, obj["params"],
-                               build=_blocked if blocked else _build(obj["class"]),
-                               description=UNAVAILABLE if blocked else manifest["description"],
-                               kit={**info, "class": obj["class"], "kind": "object",
-                                    "export": "default" if old else obj["class"]},
+        out.append(MobjectSpec(kit_type(kit["id"], version, o["class"]), "Custom", "✦", object_name(o["class"]),
+                               STYLES[o["style"]], {}, _passed(o["params"]),
+                               build=_blocked if blocked else _build(o["class"]),
+                               description=UNAVAILABLE if blocked else o["description"] or o["name"],
+                               kit={**info, "class": o["class"], "kind": "object", "title": o["name"]},
                                blocked=blocked))
     for a in manifest["animations"]:
-        key = kit_type(kit["id"], version, "" if old else a["class"])
-        out.append(AnimSpec(key, "Custom", a["params"], introducer=a["introducer"], remover=a["remover"],
-                            run_time=a["run_time"], only=(owner,) if owner else (),
+        out.append(AnimSpec(kit_type(kit["id"], version, a["class"]), "Custom", _passed(a["params"]),
+                            introducer=a["introducer"], remover=a["remover"], run_time=a["run_time"],
+                            only=tuple(kit_type(kit["id"], version, c) for c in a["only"]),
                             description=UNAVAILABLE if blocked else a["description"], label=a["name"],
                             call_name=a["class"],
-                            kit={**info, "class": a["class"], "kind": "animation",
-                                 "export": "default" if old else a["class"], "object": owner},
+                            kit={**info, "class": a["class"], "kind": "animation"},
                             blocked=blocked))
     return out
 
@@ -505,10 +525,7 @@ class KitStore:
         root.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(root / "kits.db"), check_same_thread=False, isolation_level=None)
         self._lock = threading.RLock()
-        # kit.js sha256 -> the versions with that code that may still run, {(kit id, version)}: several versions, or
-        # several people's packages (two uploads of the same example), can have the same kit.js
-        self._by_sha: dict[str, set[tuple[str, int]]] = {}
-        self._keys: dict[tuple[str, int], list[str]] = {}  # (kit id, version) -> its types, the object's first
+        self._keys: dict[tuple[str, int], list[str]] = {}  # (kit id, version) -> its types, objects first
         for sql in (
             "CREATE TABLE IF NOT EXISTS kits (id TEXT PRIMARY KEY, owner TEXT NOT NULL, owner_name TEXT NOT NULL, "
             "kind TEXT NOT NULL, class TEXT NOT NULL, name TEXT NOT NULL, created REAL NOT NULL, "
@@ -532,6 +549,7 @@ class KitStore:
         if "source" not in {r[1] for r in self._q("PRAGMA table_info(versions)")}:
             # the commit a repository's version came from ('' for an upload)
             self._db.execute("ALTER TABLE versions ADD COLUMN source TEXT NOT NULL DEFAULT ''")
+        self._purge_old()
         for kit_id, version in self._q("SELECT kit_id, version FROM versions"):
             try:
                 self._register(kit_id, version)
@@ -546,27 +564,64 @@ class KitStore:
         with self._lock:
             self._db.close()
 
+    def _purge_old(self) -> None:
+        """Customizations are Python libraries (FORMAT): every package with a version of an earlier format (an object
+        written in kit.js and kit.py, or a library without editor objects) is deleted for good, with its files, its
+        place in libraries and its reports. Projects that used one show its objects as unavailable."""
+        old = set()
+        for kit_id, text in self._q("SELECT kit_id, manifest FROM versions"):
+            try:
+                manifest = json.loads(text)
+            except ValueError:
+                manifest = {}
+            if not isinstance(manifest, dict) or manifest.get("manimkit") != FORMAT:
+                old.add(kit_id)
+        old |= {r[0] for r in self._q("SELECT id FROM kits WHERE id NOT IN (SELECT kit_id FROM versions)")}
+        for kit_id in sorted(old):
+            for table, column in (("versions", "kit_id"), ("kits", "id"), ("library", "kit_id"),
+                                  ("reports", "kit_id"), ("sources", "kit_id")):
+                self._q(f"DELETE FROM {table} WHERE {column} = ?", (kit_id,))
+            if re.fullmatch(r"[0-9a-f]{12}", kit_id):
+                shutil.rmtree(self.root / kit_id, ignore_errors=True)
+
     # ------------------------------------------------------------------ files
     def folder(self, kit_id: str, version: int) -> Path:
         return self.root / kit_id / str(int(version))
 
     def file(self, kit_id: str, version: int, name: str) -> Path | None:
-        if name not in FILE_LIMITS:
+        """A version's README.md (the only file shown on its own)."""
+        if name != "README.md":
             return None
         path = self.folder(kit_id, version) / name
         return path if path.is_file() else None
 
-    def js_by_sha(self, sha: str) -> Path | None:
-        """The kit.js whose sha256 is `sha`, of a version that wasn't taken down (its code runs nowhere any more). Only
-        someone who has the code already knows it: the chat player gets it with the code, and loads it from here when
-        the chat's policy lets it run no code it was handed."""
-        with self._lock:
-            hits = sorted(self._by_sha.get(sha, ()))
-        for kit_id, version in hits:
-            path = self.file(kit_id, version, "kit.js")
-            if path is not None:
-                return path
-        return None
+    def library_files(self, kit_id: str, version: int) -> dict[str, str]:
+        """A library version's package folder (path -> text): what the Code view writes into its Python and the code
+        download puts next to scene.py. Its license goes in the folder too."""
+        manifest = self.library_manifest(kit_id, version)
+        if manifest is None:
+            return {}
+        package = manifest[LIBRARY]["package"]
+        folder = self.folder(kit_id, version)
+        out = {}
+        for path in sorted((folder / package).rglob("*")):
+            if path.is_file():
+                out[path.relative_to(folder).as_posix()] = path.read_text(encoding="utf-8")
+        for name in ("LICENSE", "LICENSE.md", "LICENSE.txt"):
+            if (folder / name).is_file() and f"{package}/{name}" not in out:
+                out[f"{package}/{name}"] = (folder / name).read_text(encoding="utf-8")
+        return out
+
+    def library_manifest(self, kit_id: str, version: int) -> dict | None:
+        """A version's checked manifest (read_manifest), or None."""
+        row = self._version(kit_id, version) if version else None
+        if row is None:
+            return None
+        try:
+            return read_manifest(json.dumps(row["manifest"]), stored=True)
+        except KitError:
+            return None
+
 
     def _register(self, kit_id: str, version: int) -> None:
         version = int(version)
@@ -575,20 +630,8 @@ class KitStore:
             row = self._version(kit_id, version)
             folder = self.folder(kit_id, version)
             manifest = read_manifest((folder / "manifest.json").read_text(encoding="utf-8"), stored=True)
-            written = self.written_description(kit_id)
-            if written is not None:
-                manifest["description"] = written
-                if manifest["object"] is None:  # a first-format animation: its one animation is the package
-                    manifest["animations"][0]["description"] = written
-            js = (folder / "kit.js").read_bytes()
-            meta = {"js_sha256": hashlib.sha256(js).hexdigest(), "status": row["status"]}
             taken_down = row["status"] == "taken_down"
-            same_code = self._by_sha.setdefault(meta["js_sha256"], set())
-            if taken_down:
-                same_code.discard((kit_id, version))
-            else:
-                same_code.add((kit_id, version))
-            specs = make_specs(kit, version, manifest, meta, blocked=taken_down)
+            specs = make_specs(kit, version, manifest, {"status": row["status"]}, blocked=taken_down)
             for spec in specs:
                 register(spec)
             self._keys[(kit_id, version)] = [s.key for s in specs]
@@ -629,23 +672,28 @@ class KitStore:
         return [self._kit_row(r) for r in rows]
 
     def summary(self, kit: dict, viewer: str | None = None, shown: int = 0) -> dict:
-        """A package as the Customizations page lists it, as of version `shown` (default: the newest usable one):
-        its object's type and description, and the animations made for it."""
+        """A package as the Customizations page lists it, as of version `shown` (default: the newest usable one): its
+        package, what it needs, and the objects and animations it offers the editor."""
         shown = shown or self.latest(kit["id"])
-        spec = self.spec(kit["id"], shown) if shown else None
-        versions = self.versions(kit["id"])
-        animations = [{"type": s.key, "class": s.kit["class"], "name": s.label, "description": s.description}
-                      for s in self.specs(kit["id"], shown)[1:]] if spec is not None and spec.kit["kind"] == "object" \
-            else []
+        manifest = self.library_manifest(kit["id"], shown) or {}
+        written = self.written_description(kit["id"])
         source = self.source(kit["id"], shown)
-        return {"id": kit["id"], "name": kit["name"], "kind": kit["kind"], "class": kit["class"],
+        specs = self.specs(kit["id"], shown) if shown else []
+        part = lambda s: {"type": s.key, "class": s.kit["class"], "name": s.kit.get("title") or s.label,  # noqa: E731
+                          "description": s.description}
+        objects = [part(s) for s in specs if s.kit["kind"] == "object"]
+        return {"id": kit["id"], "name": kit["name"], "kind": LIBRARY, "class": kit["class"], "package": kit["class"],
+                "requires": manifest.get(LIBRARY, {}).get("requires", []),
                 "author": kit["owner_name"], "author_url": f"{GITHUB}/{kit['owner_name']}" if source else "",
-                "mine": viewer == kit["owner"], "created": kit["created"],
-                "listed": kit["listed"], "type": spec.key if spec else None,
-                "description": spec.description if spec else "", "animations": animations, "source": source,
+                "mine": viewer == kit["owner"], "created": kit["created"], "listed": kit["listed"],
+                "type": objects[0]["type"] if objects else None,
+                "description": written if written is not None else manifest.get("description", ""),
+                "objects": objects, "animations": [part(s) for s in specs if s.kit["kind"] == "animation"],
+                "source": source,
                 "versions": [{"version": v["version"], "label": v["manifest"].get("version", ""),
                               "status": v["status"], "reason": v["reason"], "created": v["created"]}
-                             for v in versions]}
+                             for v in self.versions(kit["id"])]}
+
 
     def source(self, kit_id: str, version: int = 0) -> dict | None:
         """Where a gallery package's version came from, {"repo", "folder", "url"} (its folder on GitHub at that
@@ -655,12 +703,14 @@ class KitStore:
         if not rows:
             return None
         repo, folder, commit = rows[0]
-        return {"repo": repo, "folder": folder, "url": f"{GITHUB}/{repo}/tree/{commit or 'HEAD'}/Kits/{folder}"}
+        kit = self.kit(kit_id)
+        top = "Libraries" if kit and kit["kind"] == LIBRARY else "Kits"
+        return {"repo": repo, "folder": folder, "url": f"{GITHUB}/{repo}/tree/{commit or 'HEAD'}/{top}/{folder}"}
 
     def spec(self, kit_id: str, version: int):
-        """A version's main spec: its object (or a first-format version's one class)."""
-        key = kit_type(kit_id, version)
-        return MOBJECTS.custom.get(key) or ANIMATIONS.custom.get(key)
+        """A version's first object's spec (its card picture and preview show it), or None."""
+        keys = self._keys.get((kit_id, int(version)), [])
+        return next((MOBJECTS.custom[k] for k in keys if k in MOBJECTS.custom), None)
 
     def specs(self, kit_id: str, version: int) -> list:
         """Every spec of a version: its object's, then its animations'."""
@@ -668,8 +718,12 @@ class KitStore:
         return [s for s in (MOBJECTS.custom.get(k) or ANIMATIONS.custom.get(k) for k in keys) if s is not None]
 
     def classes(self, kit_id: str) -> set[str]:
-        """The class names of a package's newest version."""
+        """The class names of a package's newest version (a library has none)."""
         return {s.kit["class"] for s in self.specs(kit_id, self.latest_any(kit_id))}
+
+    def packages(self, owner: str, but: str | None = None) -> set[str]:
+        """The import names of an owner's listed libraries (but `but`'s): each takes its own."""
+        return {k["class"] for k in self.owned(owner) if k["kind"] == LIBRARY and k["id"] != but}
 
     def written_description(self, kit_id: str) -> str | None:
         """The description the author wrote on the site, which every version shows; None if they haven't."""
@@ -707,25 +761,29 @@ class KitStore:
             if kit is None and len(self.owned(owner)) >= limit:
                 raise KitError(f"You can keep up to {limit} customization{'s' if limit != 1 else ''}. "
                                f"Delete one first{', or upgrade' if upgrade else ''}.")
-            taken = set().union(*(self.classes(k["id"]) for k in self.owned(owner) if k["id"] != kit_id))
-            manifest = read_manifest(files["manifest.json"], taken)
-            obj = manifest["object"]
-            if kit is not None and kit["kind"] != "object":
-                raise KitError("This customization is an animation on its own (the first .manimkit format), so it "
-                               "can't get new versions: animations now come in their object's customization. Upload "
-                               "it with the object it is for, as a new customization.")
-            if kit is not None and (obj is None or obj["class"] != kit["class"]):
-                raise KitError(f"A new version must keep the object {kit['class']} (start a new customization to "
-                               "change that). Its animations may change.")
-            check_python(files["kit.py"], manifest["classes"])
-            check_javascript(files["kit.js"], None if manifest["format"] == OLD_FORMAT else manifest["classes"])
+            manifest = self._checked(owner, files, kit)
             kit = self._new_kit(owner, owner_name, manifest) if kit is None else self._renew(kit, owner_name, manifest)
             self._store(kit["id"], files, "private")
             return self.kit(kit["id"])
 
+    def _checked(self, owner: str, files: dict[str, str], kit: dict | None) -> dict:
+        """A package's manifest, checked with its files: a new version keeps its package name; one owner's packages
+        have different package names and class names."""
+        others = [k for k in self.owned(owner) if kit is None or k["id"] != kit["id"]]
+        manifest = read_manifest(files["manifest.json"], set().union(*(self.classes(k["id"]) for k in others)))
+        package = manifest[LIBRARY]["package"]
+        if kit is not None and package != kit["class"]:
+            raise KitError(f"A new version must keep the package name {kit['class']} (start a new customization to "
+                           "change that).")
+        if package in {k["class"] for k in others}:
+            raise KitError(f"You have a customization called {package} already.")
+        check_package(files, manifest)
+        return manifest
+
+
     def _new_kit(self, owner: str, owner_name: str, manifest: dict) -> dict:
-        kit = {"id": secrets.token_hex(6), "owner": owner, "owner_name": owner_name,
-               "kind": "object" if manifest["object"] else "animation", "class": manifest["classes"][0],
+        kit = {"id": secrets.token_hex(6), "owner": owner, "owner_name": owner_name, "kind": LIBRARY,
+               "class": manifest[LIBRARY]["package"],
                "name": manifest["name"], "created": time.time(), "listed": True}
         self._db.execute("INSERT INTO kits (id, owner, owner_name, kind, class, name, created, listed) "
                          "VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
@@ -750,6 +808,7 @@ class KitStore:
         folder = self.folder(kit_id, version)
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)  # a library's package folder
             with open(folder / name, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
         stored = {k: v for k, v in json.loads(files["manifest.json"]).items()}
@@ -762,7 +821,7 @@ class KitStore:
 
     # ------------------------------------------------------------------ the gallery's packages, from a repository
     def from_repo(self, repo: str, folder: str, raw: dict[str, bytes], commit: str) -> str:
-        """A repository's folder Kits/<folder> as of `commit` (server/github.py): a package in the gallery, credited
+        """A repository's folder Libraries/<folder> as of `commit` (server/github.py): a package in the gallery, credited
         to its manifest's author. Its files changing makes a new version. Returns "added", "updated", "back" (its
         folder came back, unchanged) or "" (nothing changed). Raises KitError when the files don't pass the checks an
         upload passes; the gallery then keeps the version it had."""
@@ -780,14 +839,7 @@ class KitStore:
                     return ""
                 self._q("UPDATE kits SET listed = 1 WHERE id = ?", (kit["id"],))
                 return "back"
-            taken = set().union(*(self.classes(k["id"]) for k in self.owned(owner)
-                                  if kit is None or k["id"] != kit["id"]))
-            manifest = read_manifest(files["manifest.json"], taken)
-            if kit is not None and manifest["object"]["class"] != kit["class"]:
-                raise KitError(f"A new version must keep the object {kit['class']} (a new folder starts a new "
-                               "customization).")
-            check_python(files["kit.py"], manifest["classes"])
-            check_javascript(files["kit.js"], manifest["classes"])
+            manifest = self._checked(owner, files, kit)
             author = manifest["author"] or repo.split("/", 1)[0]
             if kit is None:
                 kit = self._new_kit(owner, author, manifest)
@@ -848,6 +900,21 @@ class KitStore:
             specs += [s for s in self.specs(kit["id"], self.latest_public(kit["id"])) if not s.blocked]
         return specs
 
+    def libraries(self, owner: str) -> dict[str, dict]:
+        """The packages a user's Code view scripts may import, by package name: the newest version of each of their
+        own, then the newest gallery version of each in their library (a name taken already is left out). Each:
+        {"id", "version", "name", "package", "requires", "author", "mine"}."""
+        candidates = [(k, self.latest(k["id"]), True) for k in self.owned(owner)]
+        candidates += [(k, self.latest_public(k["id"]), False) for k in self.library(owner) if k["owner"] != owner]
+        out: dict[str, dict] = {}
+        for kit, version, mine in candidates:
+            manifest = self.library_manifest(kit["id"], version) if version else None
+            if manifest is None or kit["class"] in out:
+                continue
+            out[kit["class"]] = {"id": kit["id"], "version": version, "name": kit["name"], "package": kit["class"],
+                                 "requires": manifest[LIBRARY]["requires"], "author": kit["owner_name"], "mine": mine}
+        return out
+
     def check_use(self, owner: str, allowed: int, key: str, used: bool = False) -> None:
         """Raise unless this user may add this custom type to a project now (`allowed`: their plan's limit): one of
         their own packages, or a gallery version of one in their library. Something new gets the newest version
@@ -906,9 +973,9 @@ class KitStore:
         for r in rows:
             kit = self._kit_row(r[:8])
             shown = self.latest_public(kit["id"]) or self.latest(kit["id"])
-            spec = self.spec(kit["id"], shown)
-            extra = " ".join(f"{s.kit['class']} {s.label}" for s in self.specs(kit["id"], shown)[1:])
-            text = f"{kit['name']} {kit['owner_name']} {kit['class']} {spec.description if spec else ''} {extra}".lower()
+            extra = " ".join(f"{s.kit['class']} {s.kit.get('title') or s.label}" for s in self.specs(kit["id"], shown))
+            description = (self.library_manifest(kit["id"], shown) or {}).get("description", "")
+            text = f"{kit['name']} {kit['owner_name']} {kit['class']} {description} {extra} library python".lower()
             if not q or all(word in text for word in q.split()):
                 out.append(kit)
         return out
@@ -986,9 +1053,6 @@ class KitStore:
             for key in self._keys.pop((kit_id, version), []):
                 MOBJECTS.custom.pop(key, None)
                 ANIMATIONS.custom.pop(key, None)
-            for same_code in self._by_sha.values():  # other versions with the same kit.js answer for it (js_by_sha)
-                same_code.discard((kit_id, version))
-            self._by_sha = {sha: hits for sha, hits in self._by_sha.items() if hits}
             shutil.rmtree(self.folder(kit_id, version), ignore_errors=True)
             if not self._q("SELECT 1 FROM versions WHERE kit_id = ?", (kit_id,)):
                 for table, column in (("kits", "id"), ("library", "kit_id"), ("reports", "kit_id"),

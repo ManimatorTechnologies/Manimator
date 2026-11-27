@@ -1,10 +1,10 @@
 """The gallery's customizations, read from a GitHub repository (MANIMATOR_KITS_REPO, like "ManimatorTechnologies/ManimKit").
 
-Each folder Kits/<Name> on the repository's branch is one customization: the manifest.json, kit.js, kit.py and
-README.md a .manimkit file holds (server/kits.py). People add theirs there with a pull request. Once one is merged,
-GitHub tells the site (its webhook posts to /api/kits/github, signed with MANIMATOR_KITS_SECRET) and the site reads
-the branch again: a new folder joins the gallery, a folder whose files changed gets a new version, and one that is
-gone leaves the gallery (projects that use it keep it). The site also looks every SYNC_EVERY seconds, in case a
+Each folder Libraries/<Name> on the repository's branch is one customization: the manifest.json, README.md, license
+and package folder a .manimkit file holds (server/kits.py). People add theirs there with a pull request. Once one is
+merged, GitHub tells the site (its webhook posts to /api/kits/github, signed with MANIMATOR_KITS_SECRET) and the site
+reads the branch again: a new folder joins the gallery, a folder whose files changed gets a new version, and one that
+is gone leaves the gallery (projects that use it keep it). The site also looks every SYNC_EVERY seconds, in case a
 webhook went missing. The files pass the checks an upload passes; their code never runs here.
 """
 
@@ -21,7 +21,7 @@ import time
 
 import httpx
 
-from .kits import FILE_LIMITS, KitError, KitStore
+from .kits import MAX_FILE, MAX_FILES, TOP_FILES, KitError, KitStore
 
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/[A-Za-z0-9._-]{1,100}$")
 FOLDER_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
@@ -33,20 +33,21 @@ CODELOAD = "https://codeload.github.com"
 
 
 def read_archive(data: bytes) -> dict[str, dict[str, bytes]]:
-    """The Kits/<Name>/ folders in a repository's .tar.gz: {folder: {file name: bytes}}, only the files a package
+    """The Libraries/<Name>/ folders in a repository's .tar.gz: {folder: {file path: bytes}}, only the files a package
     holds (each read up to its size limit, so one too large still fails its checks). Nothing is written out."""
     out: dict[str, dict[str, bytes]] = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         for member in tar:
-            parts = member.name.split("/")  # "<repo>-<commit>/Kits/Battery/kit.js"
-            if len(parts) != 4 or parts[1] != "Kits" or not FOLDER_RE.match(parts[2]):
+            parts = member.name.split("/")  # "<repo>-<commit>/Libraries/ManimChem/manimchem/__init__.py"
+            if len(parts) < 4 or parts[1] != "Libraries" or not FOLDER_RE.match(parts[2]):
                 continue
             files = out.setdefault(parts[2], {})
-            limit = FILE_LIMITS.get(parts[3])
-            if limit is None or not member.isfile():
+            name = "/".join(parts[3:])
+            limit = TOP_FILES.get(name, MAX_FILE if "/" in name else None)
+            if limit is None or not member.isfile() or len(files) > MAX_FILES:
                 continue
             f = tar.extractfile(member)
-            files[parts[3]] = f.read(limit + 1) if f else b""
+            files[name] = f.read(limit + 1) if f else b""
     return out
 
 
@@ -91,7 +92,7 @@ class GitHubKits:
         return commit
 
     def folders(self, commit: str) -> dict[str, dict[str, bytes]]:
-        """The Kits/ folders at a commit, from the repository's archive."""
+        """The Libraries/ folders at a commit, from the repository's archive."""
         data = bytearray()
         with self._http.stream("GET", f"{CODELOAD}/{self.repo}/tar.gz/{commit}") as r:
             r.raise_for_status()

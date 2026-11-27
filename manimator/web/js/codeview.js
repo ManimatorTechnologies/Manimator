@@ -3,12 +3,13 @@
 // The script runs only in a sandboxed frame (web/sandbox/code.js): Pyodide runs the Python, and the browser engine
 // draws what it makes. The frame sends back pictures (ImageBitmaps) and print() output; this page never runs the
 // user's code. The script and the list of data files are kept in the project (session.py: set_code, add_code_file),
-// the files themselves in the visitor's uploads.
+// the files themselves in the visitor's uploads. The script can import the visitor's customizations, Python
+// libraries, by their names (from manimchem import *): the files of those it imports go to the frame with it.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "./lib.js";
-import { getText, uploadAsset } from "./api.js";
+import { getText, post, uploadAsset } from "./api.js";
 import { emit, project, run, status, store } from "./store.js";
-import { Box } from "./sandboxed.js";
+import { Box, libraryPackage } from "./sandboxed.js";
 import { confirmDialog, Icon, openMenuAt, promptDialog } from "./ui.js";
 
 const PAGE = "/static/sandbox/code.html";
@@ -18,7 +19,7 @@ const NOT_STARTED = "Python didn't start. Check your connection and try again.";
 const SAVE_MS = 500;
 const LINE_H = 20; // the editor's line height, in px (style.css .ce)
 const MAX_OUTPUT = 2000;
-const DATA_ACCEPT = ".csv,.tsv,.json,.txt";
+const DATA_ACCEPT = ".csv,.tsv,.json,.txt,.mol,.sdf,.xml";
 const ERROR_LINE = /File "scene\.py", line (\d+)/g;
 
 export const STARTER = `from manim import *
@@ -150,6 +151,17 @@ export function playCode() {
 }
 
 // ---------------------------------------------------------------- saving and running
+/** The customizations (Python libraries) `code` imports, with their files, for the frame (server/api.py
+ *  script_kits): [{package, id, version, requires, files}]. */
+async function codeLibraries(code) {
+  if (!/^[ \t]*(?:import|from)[ \t]+(?!(?:manim|numpy|math|random)\b)/m.test(code)) return [];
+  const res = await post("/api/code/kits", { code });
+  return Promise.all((Array.isArray(res?.libraries) ? res.libraries : []).map(libraryPackage));
+}
+
+/** Saves the script as typed now (the code download takes the saved one). */
+export const saveCode = () => saveNow();
+
 function saveNow() {
   clearTimeout(cv.saveTimer);
   cv.saveTimer = 0;
@@ -180,7 +192,8 @@ export async function runCode() {
   try {
     const b = box();
     b.assets = new Set(files().map((f) => f.asset));
-    const res = await b.call("run", { code, files: fileMap(), scene: cv.scene, q: "l" }, RUN_MS);
+    const libraries = await codeLibraries(code);
+    const res = await b.call("run", { code, files: fileMap(), libraries, scene: cv.scene, q: "l" }, RUN_MS);
     cv.ready = true;
     const scenes = Array.isArray(res?.scenes) ? res.scenes.map(String).slice(0, 100) : [];
     cv.result = { frames: Math.max(0, Number(res?.frames) || 0), fps: Number(res?.fps) || 15, scenes,
@@ -218,6 +231,7 @@ export async function makeCodeVideos(scope, quality, { signal, onProgress = () =
   if (!names.length) throw new Error("The code has no Scene class.");
   const b = box();
   b.assets = new Set(files().map((f) => f.asset));
+  const libraries = await codeLibraries(code);
   for (let i = 0; i < names.length; i += 1) {
     if (signal?.aborted) throw new DOMException("The render was cancelled.", "AbortError");
     onStep(names[i], i, names.length);
@@ -230,7 +244,7 @@ export async function makeCodeVideos(scope, quality, { signal, onProgress = () =
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
-      const res = await b.call("video", { code, files: fileMap(), scene: names[i], quality, job }, 0);
+      const res = await b.call("video", { code, files: fileMap(), libraries, scene: names[i], quality, job }, 0);
       if (!(res?.blob instanceof Blob)) throw new Error("The sandbox sent no video.");
       const ext = res.ext === "webm" ? "webm" : "mp4";
       onVideo({ name: names[i], blob: new Blob([res.blob], { type: ext === "webm" ? "video/webm" : "video/mp4" }), ext });
@@ -301,8 +315,8 @@ const cleanName = (name) => {
 
 export async function addDataFiles(list) {
   for (const file of list) {
-    if (!/\.(csv|tsv|json|txt)$/i.test(file.name)) {
-      status(`${file.name}: add CSV, TSV, JSON or TXT files.`, "error");
+    if (!/\.(csv|tsv|json|txt|mol|sdf|xml)$/i.test(file.name)) {
+      status(`${file.name}: add CSV, TSV, JSON, TXT, MOL, SDF or XML files.`, "error");
       continue;
     }
     const name = cleanName(file.name);

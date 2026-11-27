@@ -1,33 +1,47 @@
         <p class="d-note">Customizations need an account.</p>
 
         <h2 id="using">Using customizations</h2>
-        <p>A customization is one object written in code, with the animations made for it. Upload a
-          <code>.manimkit</code> file on the <strong>Customizations</strong> page, and its object appears in the
-          editor's <strong>Custom</strong> group, next to Manim's own objects. Its animations appear in the
-          <strong>Custom</strong> group of the animation list, but only for that object: they play on nothing else.</p>
+        <p>A customization is a Python library written in Manim, like <strong>manimchem</strong> (chemistry: molecules,
+          Bohr atoms, orbitals, the periodic table). Add one from the <strong>Gallery</strong> on the
+          <strong>Customizations</strong> page, or upload your own <code>.manimkit</code> file. Then use it either way:</p>
         <ul>
-          <li>Add other people's customizations from the <strong>Gallery</strong>.</li>
-          <li>A customization's page shows a preview of its object.</li>
-          <li>A customization's page uploads a new version of it. The ones you upload are yours alone; the gallery's
-            come from GitHub (<a href="#sharing">below</a>).</li>
+          <li><strong>In the editor.</strong> Its objects appear in the palette's <strong>Custom</strong> group, with
+            their settings in the inspector, and its animations in the <strong>Custom</strong> group of the animation
+            list (some play only on the objects they were made for).</li>
+          <li><strong>In the Code view.</strong> Import it by its name:</li>
+        </ul>
+<pre data-label="scene.py">from manim import *
+from manimchem import *
+
+
+class Caffeine(Scene):
+    def construct(self):
+        self.play(Write(Molecule2D(pubchem="caffeine")))</pre>
+        <ul>
+          <li>It runs in your browser, in Python: the first time a scene uses one, Python takes a few seconds to load.
+            PubChem is the one site a customization may read, straight from your browser.</li>
+          <li>The Python download puts its package folder next to <code>scene.py</code>, and its needs in
+            <code>requirements.txt</code>, so the scene renders in Manim on your computer.</li>
+          <li>Upload the files a script reads (<code>.csv</code>, <code>.json</code>, <code>.mol</code>,
+            <code>.sdf</code>...) on the Code view's <strong>Files</strong> tab.</li>
           <li>New objects and animations always use the newest version. Projects keep the version they were made with
             until you update them (the inspector offers the newest), and an older version that no project uses any
             more is deleted for good.</li>
         </ul>
 
         <h2 id="limits">Limits</h2>
-        <p>Free keeps up to 5 customizations, Pro up to 20 and Max up to 100 (each with all its versions and
-          animations). Deleting one takes it off your list and out of the editor, but projects that already use it
-          keep working. Once none does, it is deleted for good.</p>
+        <p>Free keeps up to 5 customizations, Pro up to 20 and Max up to 100 (each with all its versions). The ones you
+          add from the gallery don't count. Deleting one takes it off your list and out of the editor, but projects
+          that already use it keep working. Once none does, it is deleted for good.</p>
 
         <h2 id="sharing">Sharing one in the gallery</h2>
         <p>The gallery's customizations come from <a href="https://github.com/ManimatorTechnologies/ManimKit">ManimKit</a>, a
           repository on GitHub with one folder per customization. To share yours, add its folder there with a pull
           request:</p>
         <ol>
-          <li>Fork ManimKit and put your files in <code>Kits/&lt;Name&gt;</code>, named after your object's class.
+          <li>Fork ManimKit and put your files in <code>Libraries/&lt;Name&gt;</code>, named after your package.
             Set <code>author</code> in manifest.json to your GitHub user name.</li>
-          <li>Run <code>python Build.py Kits/&lt;Name&gt;</code> to check it, and try the
+          <li>Run <code>python Build.py Libraries/&lt;Name&gt;</code> to check it, and try the
             <code>.manimkit</code> file it makes in your own Customizations.</li>
           <li>Open a pull request. Its checks run on GitHub, and Manimator looks at the code.</li>
         </ol>
@@ -37,162 +51,95 @@
           rules.</p>
 
         <h2 id="writing">Writing a customization</h2>
-        <p>You write a customization twice: in JavaScript, which Manimator runs to draw it in your browser, and in
-          Python, which Manim runs when you download a project as Python. Both are written the way Manim's own classes
-          are.</p>
-        <p>Start from the example, <a href="/static/kits/Battery.manimkit" download>Battery</a> (with a Pop in
-          animation). A <code>.manimkit</code> file is a zip file; unzip it to see its parts.</p>
+        <p>Write a Python package with Manim, the way you would for Manim on your computer, and add a
+          <code>manifest.json</code> that says which of its classes the editor offers and their settings.</p>
 
         <h3 id="files">What's in a .manimkit file</h3>
         <table>
           <tr><th>File</th><th>What it is</th></tr>
-          <tr><td><code>manifest.json</code></td><td>Its name, its object's and animations' class names, and their
-            settings (below).</td></tr>
-          <tr><td><code>kit.js</code></td><td>The classes Manimator draws and plays, in JavaScript (up to
-            256 KB).</td></tr>
-          <tr><td><code>kit.py</code></td><td>The same classes for Manim, in Python (up to 256 KB).</td></tr>
-          <tr><td><code>README.md</code></td><td>Optional: how to use it.</td></tr>
+          <tr><td><code>manifest.json</code></td><td>Its name, its package, and the objects and animations the editor
+            offers, with their settings (below).</td></tr>
+          <tr><td><code>&lt;package&gt;/</code></td><td>The package: <code>__init__.py</code>, more <code>.py</code>
+            files, and the text data files it reads (<code>.csv</code>, <code>.json</code>, <code>.mol</code>...).</td></tr>
+          <tr><td><code>README.md</code></td><td>Optional: how to use it, shown on its page.</td></tr>
+          <tr><td><code>LICENSE.md</code></td><td>Optional: its license, which goes into downloads with it.</td></tr>
         </table>
         <p>Zip the files (or a folder holding them) and give the file the <code>.manimkit</code> extension. The whole
-          file can be up to 1 MB.</p>
+          file can be up to 4 MB.</p>
 
         <h3 id="manifest">manifest.json</h3>
 <pre data-label="manifest.json">{
-  "manimkit": 2,
-  "name": "Battery",
-  "version": "1.1",
-  "description": "A battery whose fill shows its charge",
+  "manimkit": 3,
+  "name": "manimchem",
+  "version": "0.7.0",
+  "description": "Chemistry for Manim",
   "license": "MIT",
   "author": "SavithOnline",
-  "object": {
-    "class": "Battery",
-    "style": "none",
-    "params": [
-      {"name": "charge", "kind": "float", "default": 0.7,
-       "min": 0, "max": 1, "step": 0.05, "slider": true, "label": "Charge"}
-    ]
-  },
+  "library": {"package": "manimchem", "requires": []},
+  "objects": [
+    {"class": "BohrAtom", "name": "Bohr atom",
+     "params": [
+       {"name": "e", "kind": "int", "default": 6, "min": 1, "max": 118, "label": "Electrons"}
+     ]}
+  ],
   "animations": [
-    {
-      "class": "PopIn", "name": "Pop in",
-      "description": "Grow from nothing, a little past full size, and settle",
-      "introducer": true, "run_time": 0.8,
-      "params": [
-        {"name": "bounce", "kind": "float", "default": 1.7, "min": 0, "max": 5, "label": "Bounce"}
-      ]
-    }
+    {"class": "OrbitElectrons", "name": "Orbit electrons", "only": ["BohrAtom"], "run_time": 3,
+     "params": [{"name": "turns", "kind": "float", "default": 1, "label": "Turns"}]}
   ]
 }</pre>
         <ul>
-          <li><code>name</code>, <code>description</code>: what the Customizations page and the editor show. The description is up to 25 words.
-            <code>version</code> is your label for this version.</li>
-          <li><code>author</code>: your GitHub user name. The gallery credits you by it; a customization you upload
-            yourself doesn't need it.</li>
-          <li><code>object</code>: the object. <code>class</code> is its class name in both files, in PascalCase; it
-            can't be one of Manim's own names. <code>style</code> is which color controls the editor shows:
-            <code>"none"</code> (your object keeps its own colors), <code>"shape"</code> (stroke and fill),
-            <code>"line"</code> or <code>"text"</code>.</li>
-          <li><code>animations</code>: up to 10 animations for the object (or none). Each has its own
-            <code>class</code>, a <code>name</code> and <code>description</code> for the editor, its
-            <code>run_time</code> (seconds), and <code>"introducer": true</code> if it brings its object onto the screen
-            (like FadeIn) or <code>"remover": true</code> if it takes it away (like FadeOut). Your class must do the
-            same (<code>introducer=True</code> in Python).</li>
-          <li><code>params</code>: the settings the editor shows, up to 20 for the object and for each animation. Each
-            is passed to your class by its <code>name</code>. Kinds: <code>float</code>, <code>int</code> (with
+          <li><code>name</code>, <code>description</code>: what the Customizations page shows. The description is up to
+            25 words. <code>version</code> is your label for this version.</li>
+          <li><code>author</code>: your GitHub user name. The gallery credits you by it; one you upload yourself
+            doesn't need it.</li>
+          <li><code>library.package</code>: the name scripts import it by. It can't be one Python, Manim or Manimator
+            uses. <code>library.requires</code>: packages it imports that the browser's Python has (biopython, mpmath,
+            networkx, pandas, pillow, pyyaml, regex, scipy, shapely, sympy).</li>
+          <li><code>objects</code>: the classes the editor's palette offers (up to 20). Each has its
+            <code>class</code> (PascalCase, not one of Manim's own names), a <code>name</code> and
+            <code>description</code>, a <code>style</code> (which color controls the editor shows:
+            <code>"none"</code> for its own colors, <code>"shape"</code>, <code>"line"</code> or
+            <code>"text"</code>) and its <code>params</code>.</li>
+          <li><code>animations</code>: the animations the editor offers (up to 20): <code>class</code>,
+            <code>name</code>, <code>description</code>, <code>run_time</code> (seconds), <code>params</code>,
+            <code>"introducer": true</code> if it brings its object onto the screen (like FadeIn) or
+            <code>"remover": true</code> if it takes it away, and <code>only</code>: the objects it plays on (leave it
+            out to play on any object).</li>
+          <li><code>params</code>: the settings the editor shows, up to 20 per class. The editor calls your class with
+            each one, by its <code>name</code>, always. Kinds: <code>float</code>, <code>int</code> (with
             <code>min</code>, <code>max</code>, <code>step</code>, <code>slider</code>), <code>bool</code>,
             <code>color</code>, <code>str</code>, <code>text</code>, <code>font</code>, <code>angle</code> (degrees in
             the manifest and the editor, radians in your code), <code>point</code> and <code>vector</code>
-            (<code>[x, y]</code>), <code>direction</code> (<code>"UP"</code>, <code>"DL"</code>…), and
-            <code>enum</code> (with <code>choices</code>). Each may have a <code>default</code>, a <code>label</code>
-            and a <code>tooltip</code>.</li>
-          <li>A new version must keep the object's class. Its animations and settings may change.</li>
+            (<code>[x, y]</code>), <code>direction</code> and <code>enum</code> (with <code>choices</code>). Each may
+            have a <code>default</code>, a <code>label</code> and a <code>tooltip</code>. <code>name</code> and a few
+            other words Manim uses itself can't be setting names.</li>
+          <li>A new version must keep the package name. Its objects, animations and settings may change.</li>
         </ul>
 
-        <h3 id="kit-js">kit.js</h3>
-        <p>Import what you need from <code>"manimator"</code>, the only thing kit.js may import: every Manim object and
-          animation class, the directions and constants (<code>UP</code>, <code>RIGHT</code>, <code>PI</code>,
-          <code>DEGREES</code>…), the named colors as hex strings (<code>GREEN</code>, <code>BLUE_C</code>…), the rate
-          functions, and vector helpers for what Python writes with operators: <code>mul(RIGHT, 2)</code> for
-          <code>RIGHT * 2</code>, <code>add(a, b)</code> for <code>a + b</code>.</p>
-<pre data-label="kit.js">import {
-  Animation, GREEN, LEFT, RIGHT, Rectangle, RoundedRectangle, VGroup, WHITE, mul,
-} from "manimator";
-
-export class Battery extends VGroup {
-  static SIG = ["charge"]; // Battery(0.5) means charge=0.5, as in Python
-
-  __init__({ charge = 0.7, ...kw } = {}) {
-    super.__init__(kw);
-    const body = RoundedRectangle.make({
-      width: 2, height: 1, corner_radius: 0.12, color: WHITE,
-    });
-    const fill = Rectangle.make({
-      width: 1.8 * charge, height: 0.8, stroke_width: 0, fill_color: GREEN, fill_opacity: 1,
-    });
-    fill.align_to(body, LEFT).shift(mul(RIGHT, 0.1));
-    this.add(body, fill);
-    return this;
-  }
-}
-
-export class PopIn extends Animation {
-  __init__({ mobject = null, bounce = 1.7, ...kw } = {}) {
-    this.bounce = bounce;
-    return super.__init__({ ...kw, mobject, introducer: true });
-  }
-
-  interpolate_mobject(alpha) {
-    const t = this.rate_func(alpha) - 1;
-    const size = 1 + (this.bounce + 1) * t ** 3 + this.bounce * t ** 2;
-    this.mobject.become(this.starting_mobject);
-    this.mobject.scale(Math.max(size, 0.001));
-  }
-}</pre>
-        <ul>
-          <li>Export each class by its name: <code>export class Battery</code>, <code>export class PopIn</code>.</li>
-          <li>Classes are made like Python's: <code>Circle.make({ radius: 2 })</code> is
-            <code>Circle(radius=2)</code>. Their setup goes in <code>__init__</code>, which takes the arguments as one
-            object and returns <code>this</code>. Methods take the same arguments as in Python, in the same order:
-            <code>a.next_to(b, RIGHT, 0.5)</code>.</li>
-          <li>An animation extends <code>Animation</code> and changes <code>this.mobject</code> in
-            <code>interpolate_mobject(alpha)</code>; apply <code>this.rate_func(alpha)</code> yourself, as in Manim.
-            <code>this.mobject</code> is always your object, made by your own class, so an animation can use what
-            the object keeps (its parts, or the settings it was made with) and can make it again with other
-            settings.</li>
-          <li>kit.js runs in a sandbox that can't reach the network, the page or the account: it can only draw.</li>
-        </ul>
-
-        <h3 id="kit-py">kit.py</h3>
-<pre data-label="kit.py">from manim import *
+        <h3 id="python">The package</h3>
+<pre data-label="manimchem/Atoms.py">from manim import *
 
 
-class Battery(VGroup):
-    def __init__(self, charge=0.7, **kwargs):
-        super().__init__(**kwargs)
-        body = RoundedRectangle(width=2, height=1, corner_radius=0.12, color=WHITE)
-        fill = Rectangle(
-            width=1.8 * charge, height=0.8, stroke_width=0, fill_color=GREEN, fill_opacity=1
-        )
-        fill.align_to(body, LEFT).shift(RIGHT * 0.1)
-        self.add(body, fill)
-
-
-class PopIn(Animation):
-    def __init__(self, mobject, bounce=1.7, **kwargs):
-        self.bounce = bounce
-        super().__init__(mobject, introducer=True, **kwargs)
+class OrbitElectrons(Animation):
+    def __init__(self, mobject, turns=1.0, **kwargs):
+        self.turns = turns
+        super().__init__(mobject, **kwargs)
 
     def interpolate_mobject(self, alpha):
-        t = self.rate_func(alpha) - 1
-        size = 1 + (self.bounce + 1) * t**3 + self.bounce * t**2
         self.mobject.become(self.starting_mobject)
-        self.mobject.scale(max(size, 0.001))</pre>
-        <p>It goes into the <code>customizations</code> folder of a project's Python download, and scene.py imports
-          its classes. Manimator never runs it. Keep both files drawing the same thing: what you see in Manimator is the
-          JavaScript, what Manim renders is the Python.</p>
-
-        <h3 id="older">Customizations from before</h3>
-        <p>Customizations used to hold one object or one animation each (<code>"manimkit": 1</code>, with
-          <code>export default</code> in kit.js). The ones uploaded then keep working in projects, and an animation
-          from then still plays on any object. New uploads use the format above: put an old animation in the
-          customization of the object it is for.</p>
+        for i, shell in enumerate(self.mobject[1]):
+            shell.rotate(self.rate_func(alpha) * TAU * self.turns / (i + 1),
+                         about_point=self.mobject.get_center())</pre>
+        <ul>
+          <li>Write plain Manim Community: subclasses of its objects and animations, with your own methods,
+            <code>super()</code> calls and animations' <code>interpolate_mobject</code>.</li>
+          <li>3D: use Manim's <code>Sphere</code>, <code>Line3D</code> and <code>Surface</code> in a
+            <code>ThreeDScene</code>. OpenGL classes don't run in the browser.</li>
+          <li>Don't change Manim's private parts (names starting with <code>_</code>): Manimator draws with its own
+            engine. Use Manim's public options instead.</li>
+          <li>Read your own data files with <code>Path(__file__).parent</code>. To read PubChem, make a synchronous
+            request: <code>js.XMLHttpRequest</code> in the browser (<code>sys.platform == "emscripten"</code>),
+            <code>urllib</code> elsewhere.</li>
+          <li>Manimator never runs your code on its server: it only checks that the files parse and define the classes
+            the manifest names.</li>
+        </ul>

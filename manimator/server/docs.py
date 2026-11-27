@@ -23,7 +23,7 @@ PAGES = [
     ("presentations", "Presentations", "Go further",
      "Play a project's scenes full screen, one after another, with your own videos in between."),
     ("customizations", "Customizations", "Go further",
-     "Add your own objects and animations to the editor, or ones other people made, and learn to write them."),
+     "Add Python libraries of objects and animations, for the editor and your code, and learn to write them."),
     ("ai", "AI chats", "Go further",
      "Use Manimator inside AI chat apps that support custom connectors."),
     ("shortcuts", "Keyboard shortcuts", "Reference",
