@@ -67,6 +67,7 @@ export class Box {
     this.stuck = stuck;
     this.assets = new Set(); // the uploads the frame may have (the plans' files)
     this.waits = new Map();
+    this.last = Promise.resolve(); // the newest request's answer (the frame answers them one at a time, in order)
     this.progress = new Map();
     this.nextId = 1;
     this.dead = false;
@@ -138,17 +139,28 @@ export class Box {
     for (const plan of plans) for (const name of planAssets(plan).keys()) this.assets.add(name);
   }
 
-  /** A request to the frame; a frame that doesn't answer within `timeout` ms is stopped (0: no limit). */
+  /** A request to the frame; a frame that doesn't answer within `timeout` ms is stopped (0: no limit). The frame
+   *  answers one request at a time, in order (sandbox/main.js, code.js), so the time starts when the requests before
+   *  this one are answered: a slow one (Python loading for the first time) doesn't use up the time of the requests
+   *  waiting behind it, which would stop a frame that is working. */
   async call(op, args = {}, timeout = CALL_MS) {
     await this.ready;
     if (this.dead) throw new Error(this.deathReason ?? this.stuck);
     const id = this.nextId;
     this.nextId += 1;
-    return new Promise((resolve, reject) => {
-      const timer = timeout ? setTimeout(() => this.kill(), timeout) : 0;
-      this.waits.set(id, { resolve, reject, timer });
+    const answer = new Promise((resolve, reject) => {
+      this.waits.set(id, { resolve, reject, timer: 0 });
       this.frame.contentWindow.postMessage({ ...args, id, op }, "*");
     });
+    const turn = this.last;
+    this.last = answer.catch(() => {});
+    if (timeout) {
+      turn.then(() => {
+        const wait = this.waits.get(id);
+        if (wait) wait.timer = setTimeout(() => this.kill(), timeout);
+      });
+    }
+    return answer;
   }
 
   post(message) {
@@ -205,7 +217,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
     if (size) await box.call("resize", { width: size[0], height: size[1] });
     if (current) {
       box.allow([current.plan]);
-      await box.call("show", current);
+      await box.call("show", current, usesKits(current.plan) ? PYTHON_MS : 60000);
     }
     return box;
   }
