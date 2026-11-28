@@ -442,6 +442,8 @@ export function Stage() {
       }}>
       <canvas class="frame" ref=${canvasRef} />
       <svg class="overlay" viewBox=${`0 0 ${PW} ${PH}`} preserveAspectRatio="none">${overlay}</svg>
+      ${!preview && html`<div class="stage-cover">${!empty && html`<span class="stage-hint">${
+        store.previewFailed === sc.id ? "Preview failed" : "Loading preview…"}</span>`}</div>`}
       ${empty && !store.armed && editing && html`<div class="stage-hint">Empty Scene</div>`}
       ${preview && store.playback && html`<${Player} duration=${preview.duration ?? seconds} />`}
       ${store.armed && html`<div class="stage-banner">Click to place <b>${store.armed}</b> · Esc cancels · Shift snaps</div>`}

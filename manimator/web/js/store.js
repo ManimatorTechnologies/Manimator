@@ -268,10 +268,17 @@ export function requestFrame(force = false) {
   sentKey = key;
   drawFrame(store.sceneId)
     .then((res) => {
-      if (res && res.scene_id === store.sceneId) store.preview = res;
+      if (res && res.scene_id === store.sceneId) {
+        store.preview = res;
+        store.previewFailed = null;
+      }
       emit();
     })
-    .catch((err) => status(`Preview failed: ${err.message}`, "error"))
+    .catch((err) => {
+      store.previewFailed = store.sceneId; // the stage says so instead of "Loading preview…"
+      status(`Preview failed: ${err.message}`, "error");
+      emit();
+    })
     .finally(() => {
       frameBusy = false;
       if (`${store.sceneId}:${store.server?.version}` !== sentKey) requestFrame();
