@@ -133,7 +133,7 @@ export async function addWait() {
 
 // ---------------------------------------------------------------- files
 // Every project lives on the server while you work: new projects are added next to the others,
-// and Download gives you a copy.
+// and Download gives you a copy, as Python for Manim.
 
 export function resetView() {
   Object.assign(store, { home: false, sceneId: null, selectedId: null, selectedStep: null, preview: null, armed: null });
@@ -151,55 +151,14 @@ export async function newProject() {
   }
 }
 
-export function save() {
-  const filename = `${store.server.name.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 60) || "project"}.manimator`;
-  downloadFromServer("/api/file/download", filename);
+/** The project as Python for Manim Community: a ZIP with Scenes.py (every scene), the pictures, fonts and libraries
+ *  the scenes use, requirements.txt and a ReadMe (GET /api/file/export.zip, which names the file). */
+export function download() {
+  downloadFromServer("/api/file/export.zip", "");
   setTimeout(async () => {
     try { applyState(await get("/api/state")); } catch { /* the next edit refreshes it */ }
   }, 400);
-  status(`Downloaded ${filename}.`, "ok");
-}
-
-/** The project as a zip that renders with Manim: scene.py with the pictures and fonts it uses, and a README (in the
- *  Code view: the script with its data files and the customizations it imports). When it uses other people's
- *  customizations, their Python comes with it: say so first. */
-export async function exportPython() {
-  const { codeViewOn, saveCode } = await import("./codeview.js");
-  const code = codeViewOn();
-  let others;
-  let withKits = false;
-  if (code) { // the saved script decides which customizations go in (server/api.py script_kits)
-    try {
-      await saveCode();
-      const res = await get("/api/code/kits");
-      others = Array.isArray(res.others) ? res.others.map(String) : [];
-      withKits = Array.isArray(res.libraries) && res.libraries.length > 0;
-    } catch (err) {
-      status(err.message, "error");
-      return;
-    }
-  } else {
-    const kits = store.server?.kits ?? {};
-    others = [...new Map([...(kits.mobjects ?? []), ...(kits.animations ?? [])]
-      .filter((s) => s.kit && s.kit.mine === false && !s.blocked)
-      .map((s) => [s.kit.id, `${s.kit.name} by ${s.kit.author || "someone"}`])).values()];
-  }
-  if (others.length) {
-    const ok = await confirmDialog({ title: `This ${code ? "script" : "project"} uses other people's code`,
-      message: `${others.join(", ")}.\n\nThe download has their Python packages next to scene.py. `
-        + "Manim runs it on your computer when you render, like any program: read it first if you don't know it.",
-      ok: "Download" });
-    if (!ok) return;
-  }
-  const filename = `${store.server.name.replace(/[^A-Za-z0-9 _-]/g, "").trim().slice(0, 60) || "project"}.zip`;
-  if (code) {
-    downloadFromServer("/api/file/code.zip", filename);
-    status(`Downloaded ${filename}: scene.py${withKits ? ", its data files and customizations" : " and its data files"}. `
-      + `Render with Manim: manim -pq${project().settings.quality} scene.py`, "ok");
-    return;
-  }
-  downloadFromServer("/api/file/export.zip", filename);
-  status(`Downloaded ${filename}. Unzip it and render with Manim: manim -pq${project().settings.quality} scene.py ${scene().name}`, "ok");
+  status(`Downloaded the project. Unzip it and render with Manim: manim -pq${project().settings.quality} Scenes.py ${scene().name}`, "ok");
 }
 
 // ---------------------------------------------------------------- rendering
@@ -229,9 +188,7 @@ export async function startRender(scope) {
     status(`Render failed: ${err?.message ?? err}`, "error");
     return;
   }
-  const code = await import("./codeview.js");
-  const coding = code.codeViewOn();
-  const sc = coding ? { name: code.codeSceneName() ?? "the scene" } : scene();
+  const sc = scene();
   const label = { preview: `Previewing ${sc.name} (480p)`, scene: `Rendering ${sc.name}`, all: "Rendering all scenes" }[scope];
   revokeVideos();
   if (!exporter.canMakeVideos()) {
@@ -250,38 +207,11 @@ export async function startRender(scope) {
   let lastEmit = 0;
   let sandbox = null;
   try {
-    if (coding) {
-      let n = 0;
-      await code.makeCodeVideos(scope, quality, {
-        signal: renderAbort.signal,
-        onStep: (name, i, total) => {
-          store.render.step = total > 1 ? `${name} (${i + 1} of ${total})` : "Making the video…";
-          emit();
-        },
-        onProgress: (fraction) => {
-          store.render.progress = Math.round(100 * fraction);
-          if (performance.now() - lastEmit > 200) {
-            lastEmit = performance.now();
-            emit();
-          }
-        },
-        onVideo: ({ name, blob, ext }) => {
-          store.render.videos = [...store.render.videos, { index: n, name, url: URL.createObjectURL(blob), blob,
-            filename: `${name}.${ext}` }];
-          n += 1;
-          emit();
-        },
-      });
-      store.render = { ...store.render, state: "done", step: "", progress: 100 };
-      store.renderNonce += 1;
-      status("Render finished.", "ok");
-      return;
-    }
     const res = scope === "all" ? await get("/api/plan?all=1") : await get(`/api/plan?scene_id=${encodeURIComponent(sc.id)}`);
     const plans = scope === "all" ? res.plan.scenes : [res.plan];
     const { BuildCache } = await import("./engine/plan/build.js");
     const { openSandbox, usesKits } = await import("./sandboxed.js");
-    sandbox = plans.some(usesKits) ? await openSandbox() : null; // customizations' code runs only there
+    sandbox = plans.some(usesKits) ? await openSandbox() : null; // libraries' code runs only there
     const cache = new BuildCache();
     for (let i = 0; i < plans.length; i += 1) {
       const plan = plans[i];

@@ -8,7 +8,7 @@ import { openAnimPicker, SCENE_TARGET } from "./animpicker.js";
 import { emit, mk, names, scene, selectStep, sop, status, store } from "./store.js";
 import { Dropdown, Icon } from "./ui.js";
 import {
-  CATEGORY_COLORS, CATEGORY_ICONS, animCategory, animName, animParams, animSummary, clamp, isAction, newGesture, playsOn,
+  CATEGORY_COLORS, CATEGORY_ICONS, animCategory, byLibrary, animName, animParams, animSummary, clamp, isAction, newGesture, playsOn,
   refChoices, round, sceneActions,
 } from "./util.js";
 
@@ -194,14 +194,15 @@ function ActionCard({ sc, si, ai, a }) {
   </div>`;
 }
 
-/** The Custom section of the animation dropdown: the visitor's customizations that play on the target (a custom
- *  object's animations play only on it), and the step's own if it is one they can't add any more (so it still shows
- *  its name). */
+/** The libraries' sections of the animation dropdown, one per library: their animations that play on the target (a
+ *  library object's animations play only on it), and the step's own if it is one that can't be added any more (so
+ *  it still shows its name). */
 function customAnimOptions(current, targetType) {
   const list = store.kits.animations.filter((x) => playsOn(x, targetType));
   const own = store.specs.animations[current];
   if ((own?.kit || own?.blocked) && !list.some((x) => x.key === current)) list.push(own);
-  return list.length ? [{ section: `${CATEGORY_ICONS.Custom} Custom` }, ...list.map((x) => [x.key, x.label])] : [];
+  return byLibrary(list).flatMap(([cat, items]) => [{ section: `${CATEGORY_ICONS.Custom} ${cat}` },
+    ...items.map((x) => [x.key, x.label])]);
 }
 
 function AnimCard({ sc, si, ai, a }) {

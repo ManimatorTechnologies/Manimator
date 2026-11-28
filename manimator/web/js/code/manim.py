@@ -1,16 +1,17 @@
-"""Manim for code that runs in Manimator: the same names as `from manim import *`, made by the browser engine.
+"""Manim for the libraries the visual editor uses: the same names as `from manim import *`, made by the browser
+engine.
 
-Each Manim object here wraps the engine's object (`_js`). Calls, attributes and self.play go to the engine
-(code/PyBridge.js gives them as the `_manimator` module); numbers and points come back as numpy arrays.
-Customizations are Python libraries written in plain Manim (server/kits.py), imported by their own names; the visual
-editor builds their classes through _library_classes.
+Libraries are Python packages written in plain Manim (server/kits.py), imported by their own names; the editor
+builds their objects and animations through _library_classes (code/Libraries.js). Each Manim object here wraps the
+engine's object (`_js`). Calls and attributes go to the engine (code/PyBridge.js gives them as the `_manimator`
+module); numbers and points come back as numpy arrays. Scene and its kinds are here so that a library may define
+scenes, but scenes don't play here: they play in Manim itself (the project's Python download).
 """
 
 import importlib.abc
 import importlib.machinery
 import inspect
 import sys
-import traceback
 
 import numpy as np
 from pyodide.ffi import JsProxy, create_proxy, to_js
@@ -18,10 +19,7 @@ from pyodide.ffi import JsProxy, create_proxy, to_js
 import _manimator as _bridge
 
 _wrappers = {}  # engine object id -> its Python object (so `is` and Python attributes keep working)
-_proxies = []  # Python callables the engine holds, freed after the run
-_last_error = None
-_scene_names = []  # the scenes the last script run defines, in order
-SCRIPT = "scene.py"
+_proxies = []  # Python callables the engine holds (kept for good)
 
 
 # ---------------------------------------------------------------------------------------------- crossing over
@@ -397,7 +395,7 @@ def _add_methods(cls, name):
 
 # ---------------------------------------------------------------------------------------------- Python subclasses
 
-_subclasses = {}  # Python class -> its engine class (None: it overrides nothing), for this run
+_subclasses = {}  # Python class -> its engine class (None: it overrides nothing)
 _by_index = {}  # the engine classes' pyIndex -> Python class
 _factories = {}  # Python class -> the class the engine makes it with (_engine_class)
 
@@ -461,7 +459,7 @@ def _dispatch(js, name, args, kwargs):
     return _js(getattr(obj, name)(*[_py(a) for a in args], **kw))
 
 
-_dispatcher = create_proxy(_dispatch)  # kept for every run
+_dispatcher = create_proxy(_dispatch)  # kept for good
 
 
 def _engine_class(cls):
@@ -509,7 +507,7 @@ for _name in _bridge.constants():
 
 class _Config:
     """Manim's config: the engine's frame size and frame rate. Settings the engine has no use for (renderer...)
-    are kept, so scripts and libraries that set them still run."""
+    are kept, so libraries that set them still run."""
 
     def __getattr__(self, name):
         if name.startswith("_"):
@@ -809,19 +807,8 @@ sys.meta_path.insert(0, _ManimModules())
 # ---------------------------------------------------------------------------------------------- scenes
 
 class Scene:
-    """A scene: construct() plays its animations with self.play and self.wait, which the engine records."""
-
-    _kind = "Scene"
-
-    def __init__(self):
-        _bridge.newScene(type(self)._scene_kind())
-
-    @classmethod
-    def _scene_kind(cls):
-        for c in cls.__mro__:
-            if "_kind" in c.__dict__:
-                return c.__dict__["_kind"]
-        return "Scene"
+    """Manim's Scene, so that a library may define scenes (class Intro(Scene): ...) and `from manim import *` gives
+    it. Scenes don't play here: the editor builds only a library's objects and animations."""
 
     def setup(self):
         pass
@@ -829,42 +816,19 @@ class Scene:
     def construct(self):
         pass
 
-    def play(self, *args, **kwargs):
-        _bridge.scene("play", _js(list(args)), _kw(kwargs))
 
-    def wait(self, duration=1.0, stop_condition=None, frozen_frame=None):
-        _bridge.scene("wait", _js([duration, stop_condition, frozen_frame]), _kw({}))
-
-    def __getattr__(self, name):
-        if name.startswith("_"):
-            raise AttributeError(name)
-        kind = _bridge.sceneAttrKind(name)
-        if kind == "missing":
-            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
-        if kind == "method":
-            def method(*args, **kwargs):
-                return _py(_bridge.scene(name, _js(list(args)), _kw(kwargs)))
-            method.__name__ = name
-            return method
-        return _py(_bridge.sceneAttr(name))
-
-    @property
-    def mobjects(self):
-        return _py(_bridge.sceneAttr("mobjects"))
-
-
-for _kind in _bridge.sceneKinds():
+for _kind in _bridge.sceneKinds():  # ThreeDScene, MovingCameraScene...
     if _kind != "Scene":
-        globals()[_kind] = type(_kind, (Scene,), {"_kind": _kind, "__module__": __name__})
+        globals()[_kind] = type(_kind, (Scene,), {"__module__": __name__})
 
-__all__ = [n for n in globals() if not n.startswith("_") and n not in ("importlib", "inspect", "sys", "traceback",
-                                                                    "JsProxy", "create_proxy", "to_js", "SCRIPT")]
+__all__ = [n for n in globals() if not n.startswith("_") and n not in ("importlib", "inspect", "sys",
+                                                                    "JsProxy", "create_proxy", "to_js")]
 __all__ += ["np"]
 
 
 # ---------------------------------------------------------------------------------------------- the editor
 
-_kept = []  # the editor's classes' proxies: kept for good (the editor's sandbox runs no scripts)
+_kept = []  # the editor's classes' proxies: kept for good
 _editor_factories = {}  # Python class -> the engine class the editor makes it with
 
 
@@ -903,64 +867,3 @@ def _library_classes(package, names):
             raise ImportError(f"{package} has no Manim class {name}")
         _bridge.set(out, str(name), _editor_class(cls))
     return out
-
-
-# ---------------------------------------------------------------------------------------------- running
-
-class _Output:
-    def __init__(self, stream):
-        self.stream = stream
-
-    def write(self, text):
-        if text:
-            _bridge.print(text, self.stream)
-        return len(text)
-
-    def flush(self):
-        pass
-
-
-def _user_traceback(exc):
-    """The error as the user's script sees it: only its own lines."""
-    frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename != __file__
-              and not f.filename.startswith("<")]
-    while frames and frames[0].filename != SCRIPT:  # Pyodide's own lines before the script's
-        frames.pop(0)
-    lines = ["Traceback (most recent call last):\n"] if frames else []
-    lines += traceback.format_list(frames)
-    lines += traceback.format_exception_only(type(exc), exc)
-    return "".join(lines).rstrip()
-
-
-def _run(code, scene_name=None):
-    """Runs a script and the construct() of its scene (`scene_name`, or the first Scene class it defines)."""
-    global _last_error, _scene_names
-    _last_error = None
-    _scene_names = []
-    _wrappers.clear()
-    _constructing.clear()
-    _subclasses.clear()
-    _by_index.clear()
-    _factories.clear()
-    for p in _proxies:
-        p.destroy()
-    _proxies.clear()
-    out, err = sys.stdout, sys.stderr
-    sys.stdout, sys.stderr = _Output("out"), _Output("err")
-    try:
-        namespace = {"__name__": "__main__", "__file__": SCRIPT}
-        exec(compile(code, SCRIPT, "exec"), namespace)
-        scenes = [v for v in namespace.values() if isinstance(v, type) and issubclass(v, Scene) and v.__module__ == "__main__"]
-        _scene_names = [v.__name__ for v in scenes]
-        # the scene asked for, else the first (the one shown before may have been renamed or deleted)
-        scenes = [s for s in scenes if s.__name__ == scene_name] or scenes
-        if not scenes:
-            raise NameError("The code has no Scene class")
-        scene = scenes[0]()
-        scene.setup()
-        scene.construct()
-    except BaseException as exc:  # noqa: BLE001 - any error is the script's, shown in the console
-        _last_error = _user_traceback(exc)
-    finally:
-        sys.stdout, sys.stderr = out, err
-    return _last_error

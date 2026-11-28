@@ -53,13 +53,13 @@ def sample_times(scene: Scene, plan: dict) -> list[tuple[float, str]]:
 
 
 def _kit_class(key) -> str:
-    """A customization's class name ("" for built-in types)."""
+    """A library's class name ("" for built-in types)."""
     spec = kit_spec(key) if is_kit_type(key) else None
     return spec.kit["class"] if spec is not None and spec.kit else ("custom" if is_kit_type(key) else "")
 
 
 def not_drawn(scene: Scene) -> list[str]:
-    """The customizations previews leave out (their code runs only in the user's browser, server/kits.py): objects
+    """The libraries previews leave out (their code runs only in the user's browser, server/kits.py): objects
     with where they were put, and steps with custom animations."""
     out = []
     for m in scene.mobjects:
@@ -85,7 +85,7 @@ def _area(b) -> float:
 
 def check(scene: Scene, plan: dict, result: dict | None, times: list[tuple[float, str]]) -> tuple[list[str], list[str]]:
     """(problems, where things are). `result` is the renderer's for `times` (None: only the checks without frames)."""
-    # customizations aren't drawn here (not_drawn): nothing to check about them
+    # libraries aren't drawn here (not_drawn): nothing to check about them
     names = {m.id: m.name for m in scene.mobjects if not is_kit_type(m.type)}
     kinds = {m.id: m.type for m in scene.mobjects}
     problems: list[str] = []
@@ -164,7 +164,7 @@ def preview(renderer: Renderer, scene: Scene, plan: dict, title: str, times: lis
                       "Still look at the frames: is anything crowded, misaligned, unbalanced or hard to follow?"]
     missing = not_drawn(scene)
     if missing:
-        lines += ["", "Not in these frames: the user's customizations, whose code runs only in their browser (the "
+        lines += ["", "Not in these frames: the user's libraries, whose code runs only in their browser (the "
                       "user sees them in the chat). Here each is a single point at its center, so anything placed "
                       "next to one is closer than it will be. Leave room for them:"] + [f"- {m}" for m in missing]
     if where:

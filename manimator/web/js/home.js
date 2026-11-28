@@ -5,7 +5,6 @@ import { html, useEffect, useRef, useState } from "./lib.js";
 import { get, post } from "./api.js";
 import { newProject, resetView } from "./actions.js";
 import { AccountButton, AccountPage, signInThen } from "./account.js";
-import { CustomizationsPage } from "./customizations.js";
 import { PresentationsPage } from "./presentations.js";
 import { applyState, emit, remakeThumbnail, sendThumbnail, status, store } from "./store.js";
 import { confirmDialog, Icon, openMenu, promptDialog } from "./ui.js";
@@ -90,7 +89,7 @@ function Meta({ p }) {
 /** The project's first scene; the dotted canvas shows until it arrives. The browser sends each project's picture
  *  when it leaves the project, so a picture can be missing (an edit made elsewhere): the open project's is made
  *  here. */
-function Thumb({ p }) {
+export function Thumb({ p }) {
   const [shown, setShown] = useState(false);
   const [tries, setTries] = useState(0);
   const retry = () => {
@@ -321,7 +320,6 @@ function loadSideMode() {
 const PAGES = [
   { key: "projects", label: "Projects", icon: "box" },
   { key: "presentations", label: "Presentations", icon: "present" },
-  { key: "customizations", label: "Customizations", icon: "spark" },
   { key: "account", label: "Account", icon: "user", needsAccounts: true },
 ];
 
@@ -381,7 +379,7 @@ export function homeTitle() {
 export function Home() {
   const page = currentPage();
   const setPage = (key) => { store.homePage = key; store.presentationId = null; store.menu = null; emit(); };
-  const Page = { projects: ProjectsPage, presentations: PresentationsPage, customizations: CustomizationsPage,
+  const Page = { projects: ProjectsPage, presentations: PresentationsPage, 
     account: AccountScreen }[page];
   return html`<div class="home">
     <header class="topbar home-top">

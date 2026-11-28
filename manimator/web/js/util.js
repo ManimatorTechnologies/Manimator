@@ -30,12 +30,24 @@ export const CATEGORY_COLORS = {
   Zoom: "#F0AC5F",
   Grid: "#C55F73",
   Vectors: "#FF862F",
-  Custom: "#E07BB5", // customizations (Customizations page)
+  Custom: "#E07BB5", // the libraries' objects and animations (byLibrary)
 };
 export const CATEGORY_ICONS = {
   Appear: "✦", Disappear: "✧", Emphasize: "✺", Transform: "⇄", Move: "➜", Camera: "◉", Zoom: "⊕", Grid: "⊞", Vectors: "↗",
   Custom: "✦",
 };
+
+/** Library objects or animations (server/kits.py) grouped by their library's category ("Chemistry"), libraries in
+ *  the order given: [[category, items], ...]. */
+export function byLibrary(list) {
+  const groups = new Map();
+  for (const x of list) {
+    const cat = x.kit?.category || x.kit?.name || "Libraries";
+    if (!groups.has(cat)) groups.set(cat, []);
+    groups.get(cat).push(x);
+  }
+  return [...groups];
+}
 
 export const SHORT_LABELS = {
   RoundedRectangle: "Rounded",
@@ -101,10 +113,10 @@ export function animParams(a) {
 /** A scene action (camera move, grid transformation...): it belongs to the scene and has no target object. */
 export const isAction = (a) => (store.specs.animations[a.anim]?.sceneKinds.length ?? 0) > 0;
 
-/** An object type's name as the editor shows it: a customization's own name ("Battery"), else the key. */
+/** An object type's name as the editor shows it: a library's own name ("Battery"), else the key. */
 export const typeLabel = (key) => store.specs.mobjects[key]?.label ?? key;
 
-/** Whether a customization's animation plays on an object of this type: a custom object's animations play only on
+/** Whether a library's animation plays on an object of this type: a custom object's animations play only on
  *  it (their spec's `only`). */
 export const playsOn = (spec, type) => !spec?.only?.length || spec.only.includes(type);
 
@@ -124,7 +136,7 @@ export function animSummary(a, names) {
   if (a.anim === store.catalog.animate) return `${methodLabel(a.method)} (${target})`;
   const spec = store.specs.animations[a.anim];
   const other = spec?.params.find((p) => p.kind === "mobref");
-  const name = spec?.kit ? spec.label : a.anim; // a customization by its own name
+  const name = spec?.kit ? spec.label : a.anim; // a library by its own name
   if (other) return `${name}(${target} → ${names[a.params[other.name]] ?? "?"})`;
   return `${name}(${target})`;
 }

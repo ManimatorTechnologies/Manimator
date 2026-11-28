@@ -1,43 +1,35 @@
-// Running a Python Manim script in the browser: Pyodide runs the script, and the `manim` module it imports
-// (code/manim.py) hands every object, animation and self.play to the browser engine. Each frame Manim would write
-// is drawn into a Recorder as the script plays, so the video can be shown and scrubbed after the script ends.
-// Customizations (Python libraries, server/kits.py) are imported by their own names: their files are written into
-// this Python (LIBRARIES). Each run gets the ones its script imports (web/sandbox/code.js); the editor's sandbox
-// (web/sandbox/main.js) makes engine classes of their classes with libraryClasses (code/Libraries.js).
+// Libraries (Python packages, server/kits.py) in the browser: Pyodide runs their Python, and the `manim`
+// module they import (code/manim.py) hands every object and animation they make to the browser engine. Each library
+// version is written into this Python (LIBRARIES) and imported by its own name; the editor's sandbox
+// (web/sandbox/main.js) and the chat's player make engine classes of its classes with libraryClasses
+// (code/Libraries.js).
 //
-//   const py = await loadPython({ onOutput });
-//   const result = await py.run(code);   // { frames: [{ ops, count }], fps, width, height, scene, error }
+//   const py = await loadPython();
+//   const classes = await py.libraryClasses(lib, names);   // {name: engine class}
 
 import * as API from "../engine/KitApi.js";
 import { ANIMATIONS, AnimationBuilder } from "../engine/anim/index.js";
 import { Animation } from "../engine/anim/animation.js";
-import { config, setQuality } from "../engine/manim/config.js";
+import { config } from "../engine/manim/config.js";
 import { Mobject } from "../engine/manim/mobject.js";
 import { callMethod, splitArgs } from "../engine/manim/pymethods.js";
 import { pyCall } from "../engine/manim/pycall.js";
-import { clearTexRequests, hasTexRequests, renderTexRequests } from "../engine/manim/texcache.js";
 import { CLASSES } from "../engine/plan/names.js";
 import { RATE_FUNCTIONS } from "../engine/core/rates.js";
 import { SCENE_KINDS } from "../engine/scene/kinds.js";
-import { SCENE_METHODS } from "../engine/scene/scene.js";
-import { callSceneMethod } from "../engine/scene/timeline.js";
-import { Recorder } from "./Recorder.js";
 
 export const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
-const HOME = "/home/pyodide"; // the script's folder: its data files are here
-const LIBRARIES = "/lib/libraries"; // the Python libraries the script imports, each in its package folder
-const PASSES = 4; // runs of the script while it makes formulas that aren't rendered yet
+const LIBRARIES = "/lib/libraries"; // the Python libraries, each in its package folder
 
 const isNumbers = (v, depth = 0) => (Array.isArray(v) || ArrayBuffer.isView(v))
   && v.length > 0 && depth < 3 && Array.from(v).every((x) => typeof x === "number" || isNumbers(x, depth + 1));
 const plain = (v) => Array.from(v, (x) => (typeof x === "number" ? x : plain(x)));
-const isStarted = (v) => v && typeof v === "object" && typeof v.script?.next === "function";
 
 const engineClass = (name) => (Object.hasOwn(CLASSES, name) ? CLASSES[name]
   : Object.hasOwn(ANIMATIONS, name) ? ANIMATIONS[name] : null);
 
-/** The engine as code/manim.py sees it (the "_manimator" module). `runs.current`: the run in progress. */
-function makeBridge(runs) {
+/** The engine as code/manim.py sees it (the "_manimator" module). */
+function makeBridge() {
   const ids = new WeakMap();
   let nextId = 1;
   const subclasses = []; // the classes made for Python subclasses (`subclass`), by their pyIndex
@@ -144,81 +136,15 @@ function makeBridge(runs) {
     },
     array: () => [],
     object: () => ({}),
-    newScene: (kind) => runs.current.newScene(kind),
-    scene: (name, args, kwargs) => runs.current.sceneCall(name, args, kwargs),
-    sceneAttr: (name) => runs.current.scene[name],
-    sceneAttrKind: (name) => {
-      const { scene } = runs.current;
-      return (scene.constructor.METHODS?.[name] ?? SCENE_METHODS[name]) ? "method" : name in scene ? "value" : "missing";
-    },
-    print: (text, stream) => runs.current.onOutput(text, stream),
   };
-}
-
-/** One run of a script: the scene its code plays and the frames it made. */
-class Run {
-  constructor(onOutput) {
-    this.onOutput = onOutput;
-    this.scene = null;
-    this.frames = [];
-  }
-
-  newScene(kind) {
-    const Kind = SCENE_KINDS[kind] ?? SCENE_KINDS.Scene;
-    this.scene = new Kind();
-    this.scene.setup();
-    this.frames = [];
-    return this.scene;
-  }
-
-  sceneCall(name, args, kwargs) {
-    const { scene } = this;
-    let result = callSceneMethod(scene, name, args, kwargs);
-    if (isStarted(result)) {
-      // a scene method that plays (move_camera...): each of its plays in turn
-      const { script } = result;
-      for (;;) {
-        if (scene.playing) this.playThrough();
-        if (script.next().done) break;
-      }
-      result = undefined;
-    } else if (scene.playing) {
-      this.playThrough();
-    }
-    return result;
-  }
-
-  /** Every frame of the play in progress, as Manim writes them (Timeline.frames), then its end. */
-  playThrough() {
-    const { scene } = this;
-    const dt = 1 / config.frame_rate;
-    if (scene.playing.frozen) {
-      this.record(Math.trunc(scene.duration / dt));
-    } else {
-      const n = Math.ceil(scene.duration / dt);
-      for (let i = 0; i < n; i += 1) {
-        scene.update_to_time(i * dt);
-        this.record(1);
-      }
-    }
-    scene.finish_play();
-  }
-
-  record(count) {
-    const rec = new Recorder();
-    this.scene.camera.pixel_width = config.pixel_width;
-    this.scene.camera.pixel_height = config.pixel_height;
-    this.scene.render(rec);
-    this.frames.push({ ops: rec.ops, count });
-  }
 }
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 let loading = null;
 
-/** Loads Pyodide (once), numpy and the `manim` module. `onOutput(text, stream)` gets print() and errors. */
-export function loadPython({ onOutput = () => {}, manimUrl = new URL("./manim.py", import.meta.url).href } = {}) {
+/** Loads Pyodide (once), numpy and the `manim` module. */
+export function loadPython({ manimUrl = new URL("./manim.py", import.meta.url).href } = {}) {
   loading ??= (async () => {
     const { loadPyodide } = await import(`${PYODIDE}pyodide.mjs`);
     const pyodide = await loadPyodide({ indexURL: PYODIDE });
@@ -228,19 +154,15 @@ export function loadPython({ onOutput = () => {}, manimUrl = new URL("./manim.py
     pyodide.FS.writeFile("/lib/manimator/manim/__init__.py", source);
     pyodide.FS.mkdirTree(LIBRARIES);
     pyodide.runPython(`import sys; sys.path.insert(0, '/lib/manimator'); sys.path.insert(1, '${LIBRARIES}')`);
-    const runs = { current: null };
-    pyodide.registerJsModule("_manimator", makeBridge(runs));
-    return { pyodide, runs };
+    pyodide.registerJsModule("_manimator", makeBridge());
+    return pyodide;
   })();
-  return loading.then(({ pyodide, runs }) => new PythonRunner(pyodide, runs, onOutput));
+  return loading.then((pyodide) => new PythonRunner(pyodide));
 }
 
 class PythonRunner {
-  constructor(pyodide, runs, onOutput) {
+  constructor(pyodide) {
     this.pyodide = pyodide;
-    this.runs = runs;
-    this.onOutput = onOutput;
-    this.files = new Set(); // data files written for the script
     this.libraries = new Map(); // package -> the library version written for it ("id:version")
   }
 
@@ -289,16 +211,6 @@ class PythonRunner {
       `import sys\nfor _m in [m for m in sys.modules if m == '${pkg}' or m.startswith('${pkg}.')]: del sys.modules[_m]`);
   }
 
-  /** A Code view run's libraries: exactly these ([{package, id, version, requires, files}]); others go. */
-  async useLibraries(libraries = []) {
-    const wanted = new Map();
-    for (const lib of Array.isArray(libraries) ? libraries : []) {
-      if (NAME.test(String(lib?.package))) wanted.set(String(lib.package), lib);
-    }
-    for (const pkg of [...this.libraries.keys()]) if (!wanted.has(pkg)) this.removeLibrary(pkg);
-    for (const lib of wanted.values()) await this.addLibrary(lib);
-  }
-
   /** The editor's classes of a library version (`names`), as engine classes that build them in Python: {name: class}
    *  (manim.py _library_classes). */
   async libraryClasses(lib, names) {
@@ -310,58 +222,5 @@ class PythonRunner {
     } finally {
       make.destroy();
     }
-  }
-
-  /** Makes the script's data files exactly `files` ({name: Uint8Array}), opened by name from its folder. */
-  setFiles(files) {
-    const { FS } = this.pyodide;
-    FS.mkdirTree(HOME);
-    for (const name of this.files) {
-      if (!(name in files)) {
-        try { FS.unlink(`${HOME}/${name}`); } catch { /* already gone */ }
-      }
-    }
-    for (const [name, data] of Object.entries(files)) FS.writeFile(`${HOME}/${name}`, data);
-    this.files = new Set(Object.keys(files));
-  }
-
-  /** Runs `code` and plays its scene (`sceneName`, or the first Scene class it defines) at quality `q`.
-   *  `libraries`: the customizations it imports (useLibraries). */
-  async run(code, { sceneName = null, q = "l", libraries = [] } = {}) {
-    await this.useLibraries(libraries);
-    setQuality(q);
-    const t0 = performance.now();
-    let run;
-    let error = null;
-    for (let pass = 0; pass < PASSES; pass += 1) {
-      clearTexRequests();
-      run = new Run(pass === 0 ? this.onOutput : () => {}); // print() output once, from the first pass
-      this.runs.current = run;
-      const runner = this.pyodide.runPython("import manim; manim._run");
-      try {
-        error = runner(code, sceneName) ?? null;
-      } catch (e) {
-        error = String(e?.message ?? e);
-      } finally {
-        runner.destroy();
-      }
-      if (!hasTexRequests()) break;
-      await renderTexRequests();
-    }
-    if (!run.frames.length && run.scene) run.record(config.frame_rate); // nothing played: a 1 s still of the scene
-    if (error) this.onOutput(error, "error");
-    const names = this.pyodide.runPython("import manim; manim._scene_names");
-    const scenes = names.toJs();
-    names.destroy();
-    return {
-      frames: run.frames,
-      fps: config.frame_rate,
-      width: config.pixel_width,
-      height: config.pixel_height,
-      scenes,
-      scene: sceneName && scenes.includes(sceneName) ? sceneName : scenes[0] ?? null,
-      error,
-      ms: performance.now() - t0,
-    };
   }
 }

@@ -16,12 +16,6 @@ export async function post(path, body = {}) {
   return parse(await fetch(path, { method: "POST", headers: HEADERS, body: JSON.stringify(body) }));
 }
 
-export async function getText(path) {
-  const res = await fetch(path, { cache: "no-store" });
-  if (!res.ok) throw new Error(`Server error (${res.status})`);
-  return res.text();
-}
-
 // Edits are sent one at a time, in order. While a request is in flight, newer
 // edits with the same merge key replace older queued ones, so dragging a slider
 // or an object never builds up a backlog.
@@ -105,7 +99,7 @@ export function sendWithProgress(url, body, onProgress = () => {}, signal = null
   });
 }
 
-/** Save a file the server generates (project, Python script, video) through the browser's download. */
+/** Save a file the server generates (project, Python ZIP, video) through the browser's download. */
 export function downloadFromServer(url, filename) {
   const a = document.createElement("a");
   a.href = url;

@@ -5,11 +5,11 @@ import { html, useRef, useState } from "./lib.js";
 import { emit, store } from "./store.js";
 import { Icon } from "./ui.js";
 import { addObject } from "./actions.js";
-import { SHORT_LABELS, typeLabel } from "./util.js";
+import { SHORT_LABELS, byLibrary, typeLabel } from "./util.js";
 
 export const DRAG_TYPE = "application/x-manimator-mobject";
 
-/** An object's icon (drawn once by tools/MakeIcons.py); objects without one (customizations too) show their symbol. */
+/** An object's icon (drawn once by tools/MakeIcons.py); objects without one (libraries' too) show their symbol. */
 export function iconImg(key, cls = "") {
   if (String(key).startsWith("kit:")) return null;
   return html`<img class=${cls} src=${`/static/icons/${key}.png`} alt="" draggable="false"
@@ -22,7 +22,7 @@ const placeable = (spec) => spec.positioned || spec.pointParams.length > 0;
 function PaletteButton({ spec }) {
   const armed = store.armed === spec.key;
   const label = SHORT_LABELS[spec.key] ?? typeLabel(spec.key);
-  const tip = `${spec.kit ? `${label} (a customization)` : spec.key}${spec.description ? ` — ${spec.description}` : ""}\n`
+  const tip = `${spec.kit ? `${label} (from ${spec.kit.name})` : spec.key}${spec.description ? ` — ${spec.description}` : ""}\n`
     + (spec.needsTarget ? "Select the object it attaches to first, then click here."
       : !placeable(spec) ? "Click to add it."
       : "Click, then click the canvas. You can also drag it onto the canvas.");
@@ -60,7 +60,7 @@ export function Palette() {
       .some((t) => t.toLowerCase().includes(needle));
   const groups = catalog.mobCategories
     .map((cat) => [cat, catalog.mobjects.filter((m) => m.category === cat && matches(m))])
-    .concat([["Custom", store.kits.mobjects.filter(matches)]]) // customizations (Customizations page)
+    .concat(byLibrary(store.kits.mobjects.filter(matches))) // the libraries (server/kits.py), each its own category
     .filter(([, list]) => list.length);
   const current = groups.some(([cat]) => cat === active) ? active : groups[0]?.[0];
   const sections = () => [...mainRef.current.querySelectorAll(".pal-cat")];

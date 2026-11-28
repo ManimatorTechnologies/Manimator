@@ -1,76 +1,56 @@
-        <p class="d-note">Customizations need an account.</p>
-
-        <h2 id="using">Using customizations</h2>
-        <p>A customization is a Python library written in Manim, like <strong>manimchem</strong> (chemistry: molecules,
-          Bohr atoms, orbitals, the periodic table). Add one from the <strong>Gallery</strong> on the
-          <strong>Customizations</strong> page, or upload your own <code>.manimkit</code> file. Then use it either way:</p>
-        <ul>
-          <li><strong>In the editor.</strong> Its objects appear in the palette's <strong>Custom</strong> group, with
-            their settings in the inspector, and its animations in the <strong>Custom</strong> group of the animation
-            list (some play only on the objects they were made for).</li>
-          <li><strong>In the Code view.</strong> Import it by its name:</li>
-        </ul>
-<pre data-label="scene.py">from manim import *
-from manimchem import *
-
-
-class Caffeine(Scene):
-    def construct(self):
-        self.play(Write(Molecule2D(pubchem="caffeine")))</pre>
+        <h2 id="using">Using libraries</h2>
+        <p>A library is a Python package written in Manim, like <strong>manimchem</strong> (chemistry: molecules,
+          Bohr atoms, orbitals, the periodic table). Every library is in everyone's editor, with nothing to add or
+          sign in for. Each has its own group in the palette (manimchem's is <strong>Chemistry</strong>), with its
+          objects' settings in the inspector, and its own group in the animation list (some of its animations play
+          only on the objects they were made for).</p>
         <ul>
           <li>It runs in your browser, in Python: the first time a scene uses one, Python takes a few seconds to load.
-            PubChem is the one site a customization may read, straight from your browser.</li>
-          <li>The Python download puts its package folder next to <code>scene.py</code>, and its needs in
-            <code>requirements.txt</code>, so the scene renders in Manim on your computer.</li>
-          <li>Upload the files a script reads (<code>.csv</code>, <code>.json</code>, <code>.mol</code>,
-            <code>.sdf</code>...) on the Code view's <strong>Files</strong> tab.</li>
+            PubChem is the one site a library may read, straight from your browser.</li>
+          <li><strong>Download</strong> (<kbd>Ctrl+S</kbd>) puts the library's folder next to <code>Scenes.py</code>,
+            so the scenes render with Manim Community alone, plus anything in <code>requirements.txt</code> it
+            needs.</li>
           <li>New objects and animations always use the newest version. Projects keep the version they were made with
             until you update them (the inspector offers the newest), and an older version that no project uses any
             more is deleted for good.</li>
         </ul>
 
-        <h2 id="limits">Limits</h2>
-        <p>Free keeps up to 5 customizations, Pro up to 20 and Max up to 100 (each with all its versions). The ones you
-          add from the gallery don't count. Deleting one takes it off your list and out of the editor, but projects
-          that already use it keep working. Once none does, it is deleted for good.</p>
-
-        <h2 id="sharing">Sharing one in the gallery</h2>
-        <p>The gallery's customizations come from <a href="https://github.com/ManimatorTechnologies/ManimKit">ManimKit</a>, a
-          repository on GitHub with one folder per customization. To share yours, add its folder there with a pull
+        <h2 id="adding">Adding a library</h2>
+        <p>The libraries come from <a href="https://github.com/ManimatorTechnologies/ManimKit">ManimKit</a>, a
+          repository on GitHub with one folder per library. To add yours, add its folder there with a pull
           request:</p>
         <ol>
           <li>Fork ManimKit and put your files in <code>Libraries/&lt;Name&gt;</code>, named after your package.
             Set <code>author</code> in manifest.json to your GitHub user name.</li>
-          <li>Run <code>python Build.py Libraries/&lt;Name&gt;</code> to check it, and try the
-            <code>.manimkit</code> file it makes in your own Customizations.</li>
+          <li>Run <code>python Build.py Libraries/&lt;Name&gt;</code> to check it.</li>
           <li>Open a pull request. Its checks run on GitHub, and Manimator looks at the code.</li>
         </ol>
-        <p>Once the pull request is merged, the customization joins the gallery within minutes, by your GitHub name. A
-          change to its folder later becomes its next version. ManimKit's
+        <p>Once the pull request is merged, the library is in everyone's editor within minutes, credited to your
+          GitHub name. A change to its folder later becomes its next version. ManimKit's
           <a href="https://github.com/ManimatorTechnologies/ManimKit/blob/main/CONTRIBUTING.md">contributing guide</a> has the
           rules.</p>
 
-        <h2 id="writing">Writing a customization</h2>
+        <h2 id="writing">Writing a library</h2>
         <p>Write a Python package with Manim, the way you would for Manim on your computer, and add a
           <code>manifest.json</code> that says which of its classes the editor offers and their settings.</p>
 
-        <h3 id="files">What's in a .manimkit file</h3>
+        <h3 id="files">What's in its folder</h3>
         <table>
           <tr><th>File</th><th>What it is</th></tr>
           <tr><td><code>manifest.json</code></td><td>Its name, its package, and the objects and animations the editor
             offers, with their settings (below).</td></tr>
           <tr><td><code>&lt;package&gt;/</code></td><td>The package: <code>__init__.py</code>, more <code>.py</code>
             files, and the text data files it reads (<code>.csv</code>, <code>.json</code>, <code>.mol</code>...).</td></tr>
-          <tr><td><code>README.md</code></td><td>Optional: how to use it, shown on its page.</td></tr>
+          <tr><td><code>README.md</code></td><td>Optional: how to use it.</td></tr>
           <tr><td><code>LICENSE.md</code></td><td>Optional: its license, which goes into downloads with it.</td></tr>
         </table>
-        <p>Zip the files (or a folder holding them) and give the file the <code>.manimkit</code> extension. The whole
-          file can be up to 4 MB.</p>
+        <p>Its files can be up to 12 MB in all.</p>
 
         <h3 id="manifest">manifest.json</h3>
 <pre data-label="manifest.json">{
   "manimkit": 3,
   "name": "manimchem",
+  "category": "Chemistry",
   "version": "0.7.0",
   "description": "Chemistry for Manim",
   "license": "MIT",
@@ -88,11 +68,12 @@ class Caffeine(Scene):
   ]
 }</pre>
         <ul>
-          <li><code>name</code>, <code>description</code>: what the Customizations page shows. The description is up to
-            25 words. <code>version</code> is your label for this version.</li>
-          <li><code>author</code>: your GitHub user name. The gallery credits you by it; one you upload yourself
-            doesn't need it.</li>
-          <li><code>library.package</code>: the name scripts import it by. It can't be one Python, Manim or Manimator
+          <li><code>name</code>, <code>description</code>: what it is. The description is up to 25 words.
+            <code>category</code>: its group in the palette and the animation list (up to 24 characters; the name if
+            left out). <code>version</code> is your label for this version.</li>
+          <li><code>author</code>: your GitHub user name. The editor credits you by it.</li>
+          <li><code>library.package</code>: the name Python imports it by (<code>Scenes.py</code> in the Python
+            download does: <code>from manimchem import *</code>). It can't be one Python, Manim or Manimator
             uses. <code>library.requires</code>: packages it imports that the browser's Python has (biopython, mpmath,
             networkx, pandas, pillow, pyyaml, regex, scipy, shapely, sympy).</li>
           <li><code>objects</code>: the classes the editor's palette offers (up to 20). Each has its

@@ -1,20 +1,24 @@
-"""The Code view: the project's script and data files, their uploads and download, and the sandbox they run in."""
+"""The Code view is gone: the editor is visual only, and people who want to program download the project as Python.
+Projects that have a script from when it existed keep it, and it comes along in their Python download, with its data
+files and the customizations it imports."""
 
-import base64
-import hashlib
 import io
-import re
+import json
 import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
 
+from manimator import export
 from manimator.model.project import Project
 from manimator.server.api import create_app
 from manimator.server.session import OpError, Session
 from manimator.server.web import WebConfig
+from tests.TestKits import from_github
 
 HEADERS = {"X-Manimator": "1"}
+SCRIPT = "from manim import *\nfrom rings import Ring\n\n\nclass Rings(Scene):\n    def construct(self):\n" \
+         "        self.add(Ring())\n"
 
 
 @pytest.fixture
@@ -27,93 +31,83 @@ def client(cfg):
     return TestClient(create_app(web=cfg), base_url="http://localhost")
 
 
-def op(client, name, /, **args):
-    return client.post("/api/op", json={"op": name, "args": args}, headers=HEADERS)
-
-
 def upload(client, name, data):
     return client.post(f"/api/upload?name={name}", content=data,
                        headers={**HEADERS, "Content-Type": "application/octet-stream"})
 
 
-def code_of(client):
-    return client.get("/api/state").json()["project"].get("code")
+def unzip(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {name: z.read(name) for name in z.namelist()}
 
 
-def test_a_project_keeps_no_code_until_it_has_some():
-    project = Project.new()
-    assert "code" not in project.to_dict()  # project files without code look as before
-    s = Session(project)
-    s.apply("set_code", {"text": "from manim import *\n"})
-    again = Project.from_dict(s.project.to_dict())
-    assert again.code == {"text": "from manim import *\n", "files": []}
-
-
-def test_typing_merges_into_one_undo_step_and_undo_brings_the_text_back():
-    s = Session(Project.new())
-    s.apply("set_code", {"text": "a"}, "code")
-    s.apply("set_code", {"text": "ab"}, "code")
-    assert s.state()["undo_label"] == "Edit code"
-    s.undo()
-    assert s.project.code is None
-
-
-def test_code_files_are_named_safely_and_can_be_renamed_and_removed():
-    s = Session(Project.new())
-    s.apply("add_code_file", {"name": "data.csv", "asset": "data-12345678.csv"})
-    s.apply("add_code_file", {"name": "data.csv", "asset": "data-87654321.csv"})  # the same name replaces it
-    assert s.project.code["files"] == [{"name": "data.csv", "asset": "data-87654321.csv"}]
-    for bad in ("../x.csv", "x.py", "", ".hidden.csv", "a/b.csv"):
-        with pytest.raises(OpError):
-            s.apply("add_code_file", {"name": bad, "asset": "data-12345678.csv"})
-    assert s.apply("rename_code_file", {"name": "data.csv", "new_name": "points.csv"}) == "points.csv"
-    s.apply("remove_code_file", {"name": "points.csv"})
-    assert s.project.code["files"] == []
+def test_the_code_view_and_its_requests_are_gone(client):
+    for url in ("/api/code", "/api/code/kits", "/api/file/code.zip", "/api/file/export.py",
+                "/static/sandbox/code.html", "/static/js/codeview.js", "/static/js/code/Recorder.js"):
+        assert client.get(url).status_code == 404, url
+    assert client.post("/api/code/kits", json={"code": "import rings"}, headers=HEADERS).status_code in (404, 405)
+    for name, args in (("set_code", {"text": "x"}), ("add_code_file", {"name": "a.csv", "asset": "a-12345678.csv"}),
+                       ("remove_code_file", {"name": "a.csv"}), ("rename_code_file", {"name": "a", "new_name": "b"})):
+        res = client.post("/api/op", json={"op": name, "args": args}, headers=HEADERS)
+        assert res.status_code == 400 and "Unknown operation" in res.json()["error"], name
     with pytest.raises(OpError):
-        s.apply("set_code", {"text": "x" * 300_000})
+        Session().apply("set_code", {"text": "x"})
 
 
-def test_data_files_have_no_size_limit_of_their_own_only_the_storage(client, cfg):
-    big = b"x,y\n" + b"1,2\n" * 100_000  # 400 KB: twice the per-file limit of pictures
-    assert len(big) > cfg.max_upload_bytes
-    res = upload(client, "my data.csv", big)
-    assert res.status_code == 200, res.text
-    stored = res.json()["name"]
-    assert stored.startswith("my_data-") and stored.endswith(".csv")
-    storage = client.get("/api/storage").json()
-    assert storage["data"] == len(big) and [f["kind"] for f in storage["files"]] == ["data"]
-    assert upload(client, "huge.csv", b"1\n" * 400_000).status_code == 413  # more than the storage has room for
-    got = client.get(f"/api/assets/{stored}")
-    assert got.status_code == 200 and got.content == big
-    assert got.headers["content-disposition"] == "attachment"  # never shown as a page of the site
-    assert upload(client, "run.py", b"print(1)").status_code == 400  # only data kinds
+def test_data_files_can_no_longer_be_uploaded(client):
+    for name in ("points.csv", "data.json", "caffeine.mol", "tree.xml"):  # (uploads are rate limited)
+        res = upload(client, name, b"x,y\n1,2\n")
+        assert res.status_code == 400 and "PNG" in res.json()["error"], name
+    assert client.get("/api/storage").json()["files"] == []
 
 
-def test_a_visitor_can_add_only_their_own_uploads_and_download_the_code_with_them(cfg):
+def test_a_project_keeps_its_script_as_it_was():
+    assert "code" not in Project.new().to_dict()  # project files without a script look as before
+    data = {**Project.new().to_dict(), "code": {"text": SCRIPT, "files": [{"name": "p.csv", "asset": "p-12345678.csv"},
+                                                                      {"name": "", "asset": "x"}, "junk"]}}
+    again = Project.from_dict(data)
+    assert again.code == {"text": SCRIPT, "files": [{"name": "p.csv", "asset": "p-12345678.csv"}]}
+    assert Project.from_dict(again.to_dict()).code == again.code
+    assert export.script(again) == again.code
+    assert export.script(Project.from_dict({**data, "code": {"text": "  \n", "files": []}})) is None  # empty: none
+
+
+def test_the_python_download_brings_a_projects_script_with_its_data_files_and_libraries(cfg, tmp_path):
     app = create_app(web=cfg)
-    a, b = TestClient(app, base_url="http://localhost"), TestClient(app, base_url="http://localhost")
-    stored = upload(a, "points.json", b'{"x": [1, 2, 3]}').json()["name"]
-    assert op(b, "add_code_file", name="points.json", asset=stored).status_code == 400  # not b's upload
-    assert op(a, "add_code_file", name="points.json", asset=stored).status_code == 200
-    assert op(a, "set_code", text="from manim import *\n").status_code == 200
-    assert code_of(a) == {"text": "from manim import *\n", "files": [{"name": "points.json", "asset": stored}]}
-    res = a.get("/api/file/code.zip")
-    assert res.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(res.content)) as z:
-        assert sorted(z.namelist()) == ["points.json", "scene.py"]
-        assert z.read("points.json") == b'{"x": [1, 2, 3]}' and z.read("scene.py") == b"from manim import *\n"
+    c = TestClient(app, base_url="http://localhost")
+    from_github(app.state.kits)  # the Rings library (package "rings")
+    first = c.get("/api/state").json()["id"]
+    # a data file kept from when the Code view let people upload them, and the script that reads it
+    workspace = next((tmp_path / "workspaces").iterdir())
+    (workspace / "assets").mkdir(exist_ok=True)
+    (workspace / "assets" / "points-12345678.csv").write_bytes(b"x,y\n1,2\n")
+    assert c.post("/api/file/new", headers=HEADERS).status_code == 200  # the first project is written to its file
+    path = workspace / "projects" / f"{first}.manimator"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved["code"] = {"text": SCRIPT, "files": [{"name": "points.csv", "asset": "points-12345678.csv"},
+                                               {"name": "../escape.csv", "asset": "points-12345678.csv"},
+                                               {"name": "gone.csv", "asset": "gone-87654321.csv"}]}
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    assert c.post("/api/projects/open", json={"id": first}, headers=HEADERS).status_code == 200
 
+    files = unzip(c.get("/api/file/export.zip").content)
+    root = "UntitledProject/"
+    assert files[root + "CodeView/Script.py"].decode() == SCRIPT
+    assert files[root + "CodeView/points.csv"] == b"x,y\n1,2\n"  # under the name the script opens it by
+    assert {root + "CodeView/rings/__init__.py", root + "CodeView/rings/Shapes.py",
+            root + "CodeView/rings/LICENSE.md"} <= set(files)
+    assert not any("escape" in f or "gone" in f for f in files)  # only plain names, only files that exist
+    assert not any(f.startswith(root + "rings/") for f in files)  # the scenes don't use it
+    assert files[root + "requirements.txt"].decode() == f"{export.MANIM_REQUIREMENT}\nnetworkx\n"
+    readme = files[root + "ReadMe.txt"].decode()
+    assert "CodeView/          the script you wrote in the Code view, with its data files and libraries" in readme
+    assert "cd CodeView" in readme and "Script.py" in readme
+    assert "rings/             Rings 1.0 by SavithOnline (MIT)" in readme  # credited to its manifest's author
 
-def test_the_code_sandbox_runs_locked_down(client):
-    """The Code view's Python runs only in web/sandbox/code.html: framed by this site alone, sandboxed, allowed the
-    site's /static/ files and Pyodide, and reach PubChem's data (manimchem's molecules by name), nothing else."""
-    res = client.get("/static/sandbox/code.html")
-    csp = res.headers["content-security-policy"]
-    assert res.status_code == 200 and res.headers["x-frame-options"] == "SAMEORIGIN"
-    assert "sandbox allow-scripts" in csp and "frame-ancestors http://localhost;" in csp
-    pyodide = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"
-    assert f"script-src http://localhost/static/ {pyodide} 'wasm-unsafe-eval';" in csp
-    assert f"connect-src http://localhost/static/ {pyodide} https://pubchem.ncbi.nlm.nih.gov/rest/pug/;" in csp
-    assert "unsafe-inline" not in csp.split("style-src")[0] and "unsafe-eval'" not in csp.replace("wasm-unsafe-eval", "")
-    app_csp = client.get("/app").headers["content-security-policy"]
-    assert "jsdelivr" not in app_csp and "wasm" not in app_csp  # the app's own page doesn't get them
+    # the kept data file is still listed in the storage and can be deleted
+    storage = c.get("/api/storage").json()
+    assert [(f["name"], f["kind"]) for f in storage["files"]] == [("points-12345678.csv", "data")]
+    got = c.get("/api/assets/points-12345678.csv")
+    assert got.status_code == 200 and got.headers["content-disposition"] == "attachment"
+    assert c.post("/api/storage/delete", json={"name": "points-12345678.csv"}, headers=HEADERS).json()["files"] == []
+    assert "UntitledProject/CodeView/points.csv" not in unzip(c.get("/api/file/export.zip").content)

@@ -37,7 +37,7 @@ export const store = {
   checkout: null, // the plans dialog's checkout (account.js, with accounts)
   status: { text: "", kind: "info", id: 0 }, // the latest message; shown briefly as a pop-up
   render: { state: "idle", lines: [], videos: [] },
-  kits: { mobjects: [], animations: [] }, // customizations the visitor can add (server/kits.py)
+  kits: { mobjects: [], animations: [] }, // the libraries' objects and animations (server/kits.py)
   renderNonce: 0,
 };
 
@@ -82,13 +82,13 @@ function reconcile() {
   if (store.selectedStep != null && store.selectedStep >= sc.steps.length) store.selectedStep = null;
 }
 
-/** Custom object types and animations (server/kits.py), as catalog entries, joining store.specs. */
+/** Library object types and animations (server/kits.py), as catalog entries, joining store.specs. */
 function addSpecs(specs) {
   for (const m of specs?.mobjects ?? []) store.specs.mobjects[m.key] = m;
   for (const a of specs?.animations ?? []) store.specs.animations[a.key] = a;
 }
 
-/** The customizations the visitor can add (the palette's and the animation window's Custom groups). */
+/** The libraries' objects and animations (the palette's and the animation window's library groups). */
 export async function loadKits() {
   try {
     store.kits = await get("/api/kits/specs");
@@ -211,7 +211,7 @@ export function loadEngine() {
   return enginePromise;
 }
 
-// A scene that uses customizations (server/kits.py) is drawn by an engine in a sandboxed frame (sandboxed.js): their
+// A scene that uses libraries (server/kits.py) is drawn by an engine in a sandboxed frame (sandboxed.js): their
 // code never runs on this page. The editor's canvas, size and playback go to whichever engine draws the scene now.
 let sandboxPromise = null;
 let sandboxed = false;
@@ -354,7 +354,7 @@ export async function sendThumbnail({ timeout = 2000 } = {}) {
   await Promise.race([job, new Promise((r) => { setTimeout(r, timeout); })]);
 }
 
-/** A scene's first frame as a PNG (a scene with customizations is pictured in the sandbox). */
+/** A scene's first frame as a PNG (a scene with libraries is pictured in the sandbox). */
 async function scenePicture(plan) {
   const { usesKits, openSandbox } = await import("./sandboxed.js");
   if (!usesKits(plan)) return (await import("./engine/thumbs.js")).thumbnailPNG(plan);

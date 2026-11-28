@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import zipfile
 from dataclasses import replace
 
 import pytest
@@ -190,8 +191,8 @@ def test_docs_pages_link_each_other_and_their_sections(app):
     assert c.get("/docs/nothing-here").status_code == 404
     assert "Sign in" not in c.get("/docs").text  # no accounts here: the docs only lead to the app
     found = c.get("/docs/search.json").json()
-    assert {"page": "Customizations", "url": "/docs/customizations#writing", "title": "Writing a customization"} \
-        .items() <= next(e for e in found if e["url"] == "/docs/customizations#writing").items()
+    assert {"page": "Libraries", "url": "/docs/libraries#writing", "title": "Writing a library"} \
+        .items() <= next(e for e in found if e["url"] == "/docs/libraries#writing").items()
 
 
 def test_without_an_add_on_there_are_no_accounts(app):
@@ -220,13 +221,17 @@ def test_requests_per_visitor_are_throttled(app):
 # ---------------------------------------------------------------------- files
 
 
-def test_a_project_can_be_downloaded(app):
+def test_a_project_is_downloaded_as_python(app):
     a = visitor(app)
     op(a, "add_mobject", scene_id=first_scene(a)["id"], type="Star")
-    res = a.get("/api/file/download")
-    assert "attachment" in res.headers["content-disposition"] and ".manimator" in res.headers["content-disposition"]
+    assert a.get("/api/state").json()["dirty"] is True
+    res = a.get("/api/file/export.zip")
+    assert res.headers["content-disposition"] == 'attachment; filename="UntitledProject.zip"'
     assert a.get("/api/state").json()["dirty"] is False  # a copy was taken
-    assert json.loads(res.text)["scenes"][0]["mobjects"][0]["type"] == "Star"
+    with zipfile.ZipFile(io.BytesIO(res.content)) as z:
+        assert "Star(" in z.read("UntitledProject/Scenes.py").decode()
+    for gone in ("/api/file/download", "/api/file/python"):  # the project file and the old Python button's check
+        assert a.get(gone).status_code == 404, gone
 
 
 def test_a_project_file_cannot_be_uploaded(app):
@@ -251,7 +256,7 @@ def test_a_visitor_keeps_several_projects(app, cfg):
 
     res = c.post("/api/projects/open", json={"id": first[0]["id"]}, headers=HEADERS).json()
     assert res["state"]["name"] == "Circles" and len(res["state"]["project"]["scenes"][0]["mobjects"]) == 1
-    assert "Circles.manimator" in c.get("/api/file/download").headers["content-disposition"]
+    assert "Circles.zip" in c.get("/api/file/export.zip").headers["content-disposition"]
 
     c.post("/api/projects/delete", json={"id": first[0]["id"]}, headers=HEADERS)  # deleting the open one
     listed = c.get("/api/projects").json()["projects"]
@@ -297,8 +302,11 @@ def test_python_export_points_at_an_assets_folder(app):
     img = op(c, "add_mobject", scene_id=sid, type="ImageMobject")
     name = upload(c, "cat.png", png()).json()["name"]
     op(c, "set_param", scene_id=sid, mob_id=img, name="file", value=name)
-    code = c.get("/api/file/export.py")
-    assert f'"assets/{name}"' in code.text and "attachment" in code.headers["content-disposition"]
+    res = c.get("/api/file/export.zip")
+    assert "attachment" in res.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(res.content)) as z:
+        assert '"Assets/Cat.png"' in z.read("UntitledProject/Scenes.py").decode()
+        assert z.read("UntitledProject/Assets/Cat.png") == png()
 
 
 # ---------------------------------------------------------------------- uploads

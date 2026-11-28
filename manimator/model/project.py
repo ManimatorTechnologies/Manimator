@@ -93,8 +93,9 @@ class Project:
     scenes: list[Scene] = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
     version: int = FILE_VERSION
-    # the Code view's script and its data files: {"text": str, "files": [{"name": shown name, "asset": stored name}]};
-    # None until the project is first opened as code (and then left out of the file)
+    # a script written in the Code view, which the editor no longer has, with its data files: {"text": str, "files":
+    # [{"name": the name the script opens it by, "asset": stored name}]}. Kept as it was left, and put in the Python
+    # download (export.py); None (and left out of the file) for every other project.
     code: dict | None = None
 
     @classmethod

@@ -1,4 +1,4 @@
-// Customizations (server/kits.py) are Python libraries: their classes join the names scene plans call ({"call":
+// Libraries (server/kits.py) are Python libraries: their classes join the names scene plans call ({"call":
 // "BohrAtom"}), the way `from manimchem import BohrAtom` adds them to the generated code. The engine builds them by
 // calling the Python class (web/js/code/Libraries.js), which on the site runs only inside the sandboxed frames
 // (web/sandbox/); the chat player (web/mcp/player.html) loads them itself, and the server's previews use stand-ins
@@ -12,7 +12,7 @@ import { CLASSES } from "./plan/names.js";
 const registered = new Map(); // class name -> the type registered under it ("kit:<library>:<version>:<Class>")
 const modules = new Map(); // "library:version" -> its classes (a promise): a version's classes load together
 
-/** Puts a customization's class under its name. Returns whether this replaced a different one (built objects
+/** Puts a library's class under its name. Returns whether this replaced a different one (built objects
  *  cached under that name are stale then). */
 export function registerKitClass(kit, Cls, key = kit.type) {
   const isObject = kit.kind === "object";
@@ -28,7 +28,7 @@ export function registerKitClass(kit, Cls, key = kit.type) {
   return replaced;
 }
 
-/** Registers each customization of a plan's `kits` ([{type, class, kind, library, version, package}]) whose class
+/** Registers each library of a plan's `kits` ([{type, class, kind, library, version, package}]) whose class
  *  isn't registered yet. `libraries`: "library:version" -> the version's package ({package, requires, files}, from
  *  /api/libraries/...); `load(pkg, classes)` makes those classes of it ({class name: engine class}). A version's
  *  classes load once, together. Returns whether a class was replaced. */

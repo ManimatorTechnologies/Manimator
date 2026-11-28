@@ -21,13 +21,17 @@
           <tr><td>4K</td><td>2160p</td><td>60</td></tr>
         </table>
 
-        <h2 id="project-file">Project file</h2>
-        <p><strong>Download</strong> (<kbd>Ctrl+S</kbd>) saves a copy of the project as a <code>.manimator</code>
-          file.</p>
-
-        <h2 id="python">Python for Manim</h2>
-        <p><strong>Python</strong> (<kbd>Ctrl+E</kbd>) downloads a zip with <code>scene.py</code>, the pictures and fonts
-          it uses, and a README. It renders with Manim on your own computer, and you can keep editing the code by
-          hand:</p>
-<pre data-label="Terminal">manim -pqh scene.py MyScene</pre>
-        <p>Replace <code>MyScene</code> with the name of a scene.</p>
+        <h2 id="python">Downloading the project</h2>
+        <p><strong>Download</strong> in the top bar (or <strong>File → Download</strong>, <kbd>Ctrl+S</kbd>)
+          downloads the project as a ZIP of Python for Manim Community. It holds:</p>
+        <ul>
+          <li><code>Scenes.py</code>: every scene of the project, one class each.</li>
+          <li><code>Assets/</code>: the pictures and SVG files the scenes use.</li>
+          <li><code>Fonts/</code>: the fonts the scenes use.</li>
+          <li>One folder for each <a href="/docs/libraries">library</a> the scenes use: its Python package.</li>
+          <li><code>requirements.txt</code> and <code>ReadMe.txt</code>.</li>
+        </ul>
+        <p>Unzip it anywhere, then render a scene with Manim on your own computer and keep working on it in code:</p>
+<pre data-label="Terminal">manim -pqh Scenes.py MyScene</pre>
+        <p>Replace <code>MyScene</code> with the name of a scene. A project that had a script in the old Code view
+          also gets it, with its files, in <code>CodeView/</code>.</p>

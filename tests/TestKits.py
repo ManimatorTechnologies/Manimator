@@ -1,10 +1,9 @@
-"""Customizations (server/kits.py): Python libraries whose objects and animations the editor offers."""
+"""Libraries (server/kits.py): Python packages from the ManimKit repository whose objects and animations every
+editor offers."""
 
-import io
 import json
 import os
 import re
-import zipfile
 from pathlib import Path
 
 import pytest
@@ -18,15 +17,12 @@ from manimator.registry import ANIMATIONS, MOBJECTS
 from manimator.registry.custom import UNAVAILABLE, kit_type
 from manimator.server.api import create_app
 from manimator.server.catalog import catalog
-from manimator.server.kits import (
-    KitError, KitStore, check_package, demo_project, object_name, read_manifest, read_package,
-)
+from manimator.server.kits import KitError, KitStore, check_package, object_name, read_folder, read_manifest
 from manimator.server.session import OpError, Session
 from manimator.server.web import WebConfig, WorkspaceStore
 from tests.TestWeb import HEADERS
 
 LIBRARIES = Path(__file__).resolve().parent / "Libraries"  # small libraries for the tests (Rings)
-SEND = {**HEADERS, "Content-Type": "application/octet-stream"}
 REPO = "ManimatorTechnologies/ManimKit"
 
 
@@ -45,8 +41,9 @@ def manifest(folder="Rings", edit=None, **changes) -> str:
     return json.dumps(m)
 
 
-def package(folder="Rings", **changes) -> bytes:
-    """A library as a .manimkit, with some files replaced (by path; None drops one). manifest_json: its manifest."""
+def raw(folder="Rings", **changes) -> dict[str, bytes]:
+    """A library's folder as the repository holds it, with some files replaced (by path; None drops one).
+    manifest_json: its manifest."""
     files = files_of(folder)
     for name, text in changes.items():
         name = "manifest.json" if name == "manifest_json" else name
@@ -54,11 +51,7 @@ def package(folder="Rings", **changes) -> bytes:
             files.pop(name, None)
         else:
             files[name] = text
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, text in files.items():
-            z.writestr(name, text)
-    return buf.getvalue()
+    return {k: v.encode() for k, v in files.items()}
 
 
 def renamed(package_name: str, *classes: str):
@@ -74,32 +67,31 @@ def renamed(package_name: str, *classes: str):
     return edit
 
 
-def renamed_package(package_name: str, *classes: str) -> bytes:
+def renamed_raw(package_name: str, *classes: str) -> dict[str, bytes]:
     """The Rings library under another package name, its classes renamed in the code too."""
     m = json.loads(manifest(edit=renamed(package_name, *classes)))
     files = {f"{package_name}/{k.split('/', 1)[1]}" if k.startswith("rings/") else k: v for k, v in files_of().items()}
     for old, new in zip(["Ring", "Badge", "Pulse", "Wobble"], classes):
         files = {k: re.sub(rf"\b{old}\b", new, v) if k.endswith(".py") else v for k, v in files.items()}
     files["manifest.json"] = json.dumps(m)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        for name, text in files.items():
-            z.writestr(name, text)
-    return buf.getvalue()
+    return {k: v.encode() for k, v in files.items()}
 
 
 def unzip(data: bytes) -> dict[str, bytes]:
+    import io
+    import zipfile
+
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         return {n: z.read(n) for n in z.namelist()}
 
 
-def from_github(store, folder="Rings", commit="1" * 40, **changes) -> str:
-    """A library in the gallery, as if merged into its GitHub repository (server/github.py); returns its id."""
-    files = {k: v.encode() for k, v in files_of(folder).items()}
-    files.update({("manifest.json" if k == "manifest_json" else k): v.encode() for k, v in changes.items()})
-    store.from_repo(REPO, folder if isinstance(folder, str) else folder.name, files, commit)
+def from_github(store, folder="Rings", commit="1" * 40, files=None, **changes) -> str:
+    """A library as if merged into its GitHub repository's Libraries/<folder> (server/github.py); returns its id."""
+    files = files if files is not None else raw(folder if folder in ("Rings",) else "Rings", **changes)
+    store.from_repo(REPO, folder, files, commit)
     package_name = json.loads(files["manifest.json"])["library"]["package"]
-    return next(k["id"] for k in store.gallery() if k["class"] == package_name)
+    return next(r[0] for r in store._q("SELECT kit_id FROM sources WHERE repo = ? AND folder = ?", (REPO, folder))
+                if store.kit(r[0])["class"] == package_name)
 
 
 def types(kid, version=1):
@@ -109,34 +101,31 @@ def types(kid, version=1):
 
 def store_with_rings(tmp_path):
     store = KitStore(tmp_path)
-    kid = store.add("owner-1", "Ada", package(), 5)["id"]
-    return store, kid
+    return store, from_github(store)
+
+
+def anyone(store):
+    """A Session that may add libraries as every visitor's editor may."""
+    return Session(kits=lambda key: store.check_use(key))
 
 
 # ---------------------------------------------------------------------- the package format
 
 
 def test_the_test_library_is_a_valid_package():
-    files = read_package(package())
+    files = read_folder(raw())
     m = read_manifest(files["manifest.json"])
     check_package(files, m)
     assert m["library"] == {"package": "rings", "requires": ["networkx"]}
     assert m["classes"] == ["Ring", "Badge", "Pulse", "Wobble"]
+    assert m["category"] == "Rings"  # no "category": the palette groups it by its name
+    assert json.loads(manifest(category="Shapes & rings"))["category"] == "Shapes & rings"
+    assert read_manifest(manifest(category="Shapes & rings"))["category"] == "Shapes & rings"
     assert [o["name"] for o in m["objects"]] == ["Ring", "Badge"]
     pulse, wobble = m["animations"]
     assert (pulse["only"], pulse["introducer"], pulse["run_time"]) == (["Ring"], True, 0.8)
     assert (wobble["only"], wobble["name"], wobble["run_time"]) == ([], "Wobble", 1.0)
     assert object_name("Molecule2D") == "molecule_2d" and object_name("BohrAtom") == "bohr_atom"
-
-
-@pytest.mark.parametrize("data, message", [
-    (b"", "empty"),
-    (b"not a zip at all", "zip"),
-    (b"x" * (4 * 1024 * 1024 + 1), "up to 4 MB"),
-], ids=["empty", "not-zip", "too-big"])
-def test_files_that_arent_packages_are_refused(data, message):
-    with pytest.raises(KitError, match=message):
-        read_package(data)
 
 
 def _set(path, value):
@@ -149,11 +138,12 @@ def _set(path, value):
 
 
 @pytest.mark.parametrize("changes, edit, message", [
-    ({"manimkit": 2}, None, "a customization is a Python library"),
-    ({"library": None}, None, "a customization is a Python library"),
+    ({"manimkit": 2}, None, "a library is a Python package"),
+    ({"library": None}, None, "a library is a Python package"),
     ({"name": ""}, None, "give a name"),
     ({"extra": 1}, None, "unknown fields extra"),
     ({"description": "word " * 26}, None, "up to 25 words"),
+    ({"category": "x" * 25}, None, "category"),
     ({}, _set(("library", "package"), "numpy"), "can't be 'numpy'"),
     ({}, _set(("library", "package"), "os"), "can't be 'os'"),
     ({}, _set(("library", "package"), "two words"), "the name scripts import it by"),
@@ -163,43 +153,48 @@ def _set(path, value):
     ({}, _set(("objects", 0, "params", 0, "name"), "name"), "lowercase Python name"),
     ({}, _set(("animations", 0, "only"), ["Nope"]), "must list classes from \"objects\""),
     ({}, _set(("animations", 0, "remover"), True), "can't both bring in and take away"),
-], ids=["format", "no-library", "name", "extra", "long", "numpy", "os", "spaces", "requires", "manim-name",
-        "twice", "reserved-param", "only", "in-and-out"])
+    ({}, _set(("library", "package"), "Fonts"), "can't be 'Fonts'"),  # the Python download's own folders
+    ({}, _set(("library", "package"), "assets"), "can't be 'assets'"),
+    ({"objects": [], "animations": []}, None, "at least one class"),
+], ids=["format", "no-library", "name", "extra", "long", "long-category", "numpy", "os", "spaces", "requires",
+        "manim-name", "twice", "reserved-param", "only", "in-and-out", "download-folder", "download-folder-lower",
+        "no-classes"])
 def test_manifest_mistakes_are_explained(changes, edit, message):
     with pytest.raises(KitError, match=message):
         read_manifest(manifest(edit=edit, **changes))
 
 
+def test_a_kept_library_without_classes_still_reads():
+    """The editor uses a library only through its objects and animations, so a new one needs one; a version kept from
+    when Code view scripts imported libraries may have none."""
+    kept = read_manifest(manifest(objects=[], animations=[]), stored=True)
+    assert kept["classes"] == [] and kept["library"]["package"] == "rings"
+    animations_only = read_manifest(manifest(objects=[], edit=_set(("animations",), [{"class": "Wobble"}])))
+    assert animations_only["classes"] == ["Wobble"]
+
+
 @pytest.mark.parametrize("changes, message", [
     ({"rings/__init__.py": None}, "rings/__init__.py"),
     ({"other/x.py": ""}, "one package folder"),
-    ({"rings/x.exe": ""}, "Python and text data files"),
-    ({"rings/.hidden.py": ""}, "plain file and folder names"),
-    ({"rings/../x.py": ""}, "plain file and folder names"),
-    ({"setup.py": ""}, "next to manifest.json"),
     ({"rings/Broken.py": "def ("}, "syntax error"),
     ({"rings/Shapes.py": "from manim import *\n\nclass Ring(VGroup):\n    pass\n"}, "must define class Badge"),
 ])
 def test_a_package_must_be_a_plain_python_package_with_its_classes(changes, message):
     with pytest.raises(KitError, match=message):
-        files = read_package(package(**changes))
+        files = read_folder(raw(**changes))
         check_package(files, read_manifest(files["manifest.json"]))
 
 
-def test_a_package_zipped_as_one_folder_reads_the_same():
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        for name, text in files_of().items():
-            z.writestr(f"Rings/{name}", text)
-    assert read_package(buf.getvalue()) == read_package(package())
+def test_files_a_package_cant_hold_are_left_out():
+    files = read_folder(raw(**{"rings/x.exe": "", "rings/.hidden.py": "", "setup.py": ""}))
+    assert not {"rings/x.exe", "rings/.hidden.py", "setup.py"} & set(files) and "rings/Shapes.py" in files
 
 
-def test_a_package_may_be_up_to_four_megabytes():
+def test_a_package_file_may_be_up_to_two_megabytes():
     noise = __import__("base64").b64encode(os.urandom(1_400_000)).decode()
-    files = read_package(package(**{"rings/Data/One.txt": noise}))
-    assert "rings/Data/One.txt" in files
+    assert "rings/Data/One.txt" in read_folder(raw(**{"rings/Data/One.txt": noise}))
     with pytest.raises(KitError, match="too large"):
-        read_package(package(**{"rings/Data/Big.csv": "1," * (1024 * 1024 + 1)}))
+        read_folder(raw(**{"rings/Data/Big.csv": "1," * (1024 * 1024 + 1)}))
 
 
 # ---------------------------------------------------------------------- the store and the editor
@@ -224,19 +219,25 @@ def test_custom_types_are_found_but_not_listed(tmp_path):
     assert MOBJECTS[ring].kit["name"] == "Rings"
 
 
-def test_older_formats_are_deleted_when_the_store_opens(tmp_path):
+def test_uploads_and_older_formats_are_deleted_when_the_store_opens(tmp_path):
     store, kid = store_with_rings(tmp_path)
     old = "a1b2c3d4e5f6"
     store._q("INSERT INTO kits (id, owner, owner_name, kind, class, name, created) VALUES (?, 'o', 'O', 'object', "
              "'Battery', 'Battery', 0)", (old,))
     store._q("INSERT INTO versions (kit_id, version, manifest, status, created) VALUES (?, 1, ?, 'public', 0)",
              (old, json.dumps({"manimkit": 2, "name": "Battery", "object": {"class": "Battery"}})))
-    store._q("INSERT INTO library (user, kit_id, added) VALUES ('owner-1', ?, 0)", (old,))
+    upload = "b1b2c3d4e5f6"  # one someone uploaded, from when people could
+    store._q("INSERT INTO kits (id, owner, owner_name, kind, class, name, created) VALUES (?, 'u-1', 'Ada', 'library', "
+             "'loops', 'loops', 0)", (upload,))
+    store._q("INSERT INTO versions (kit_id, version, manifest, status, created) VALUES (?, 1, ?, 'private', 0)",
+             (upload, manifest(edit=renamed("loops", "Loop", "Tag", "Grow", "Shake"))))
+    (tmp_path / upload / "1").mkdir(parents=True)
     (tmp_path / old / "1").mkdir(parents=True)
     (tmp_path / old / "1" / "kit.js").write_text("export class Battery {}")
     store.close()
     again = KitStore(tmp_path)
-    assert again.kit(old) is None and not (tmp_path / old).exists() and again.library("owner-1") == []
+    assert again.kit(old) is None and not (tmp_path / old).exists()
+    assert again.kit(upload) is None and not (tmp_path / upload).exists()
     assert again.kit(kid)["class"] == "rings"
     again.close()
 
@@ -244,7 +245,7 @@ def test_older_formats_are_deleted_when_the_store_opens(tmp_path):
 def test_code_plans_and_the_zip_use_the_package(tmp_path):
     store, kid = store_with_rings(tmp_path)
     ring, badge, pulse, wobble = types(kid)
-    s = Session(kits=lambda key: store.check_use("owner-1", 10, key))
+    s = Session(kits=lambda key: store.check_use(key))
     sid = s.project.scenes[0].id
     r = s.apply("add_mobject", {"scene_id": sid, "type": ring})
     s.apply("set_param", {"scene_id": sid, "mob_id": r, "name": "radius", "value": 2})
@@ -263,16 +264,23 @@ def test_code_plans_and_the_zip_use_the_package(tmp_path):
     assert ops.screen_states(s.project.scenes[0])[0] == {b}  # Pulse brings the ring in, as declared
     name, data = export.export_zip(s.project, "Rings demo", lambda _n: None, store.library_files)
     files = unzip(data)
-    assert {"Rings demo/rings/__init__.py", "Rings demo/rings/Shapes.py", "Rings demo/rings/LICENSE.md"} <= set(files)
-    assert files["Rings demo/requirements.txt"].decode().splitlines()[1:] == ["networkx"]
-    readme = files["Rings demo/README.txt"].decode()
-    assert "rings/             Rings 1.0 by Ada (MIT)" in readme and "read their folders" in readme
+    assert name == "RingsDemo.zip"
+    assert {"RingsDemo/rings/__init__.py", "RingsDemo/rings/Shapes.py", "RingsDemo/rings/LICENSE.md"} <= set(files)
+    assert files["RingsDemo/requirements.txt"].decode().splitlines()[1:] == ["networkx"]
+    assert "from rings import Ring, Badge, Pulse, Wobble" in files["RingsDemo/Scenes.py"].decode()
+    readme = files["RingsDemo/ReadMe.txt"].decode()
+    assert "rings/             Rings 1.0 by SavithOnline (MIT)" in readme and "read their folders" in readme
+    assert "the libraries it uses are in it" in readme
+    assert "libraries also need" not in readme  # networkx comes with Manim
+    with_pandas = [{**k, "requires": ["networkx", "pandas"]} for k in export.used_kits(s.project)]
+    text = export.readme("Rings demo", s.project, [], [], with_pandas)
+    assert "The libraries also need pandas, which that installs too." in text
 
 
 def test_animations_play_only_on_the_objects_they_name(tmp_path):
     store, kid = store_with_rings(tmp_path)
     ring, badge, pulse, wobble = types(kid)
-    s = Session(kits=lambda key: store.check_use("owner-1", 10, key))
+    s = Session(kits=lambda key: store.check_use(key))
     sid = s.project.scenes[0].id
     r = s.apply("add_mobject", {"scene_id": sid, "type": ring})
     square = s.apply("add_mobject", {"scene_id": sid, "type": "Square"})
@@ -282,26 +290,10 @@ def test_animations_play_only_on_the_objects_they_name(tmp_path):
     s.apply("add_play_step", {"scene_id": sid, "anim": wobble, "target_id": square})  # any object
 
 
-def test_only_the_owner_may_add_their_packages(tmp_path):
-    store, kid = store_with_rings(tmp_path)
-    ring = types(kid)[0]
-    s = Session(kits=lambda key: store.check_use("someone-else", 10, key))
-    with pytest.raises(OpError, match="isn't yours"):
-        s.apply("add_mobject", {"scene_id": s.project.scenes[0].id, "type": ring})
-    none = Session(kits=lambda key: store.check_use("owner-1", 0, key))
-    with pytest.raises(OpError, match="aren't part of this plan"):
-        none.apply("add_mobject", {"scene_id": none.project.scenes[0].id, "type": ring})
-    plain = Session()
-    with pytest.raises(OpError, match="aren't available"):
-        plain.apply("add_mobject", {"scene_id": plain.project.scenes[0].id, "type": ring})
-    with pytest.raises(OpError, match="doesn't exist"):
-        store.check_use("owner-1", 10, kit_type(kid, 1, "Nope"))
-
-
 def test_an_unavailable_package_never_empties_a_project(tmp_path):
     store, kid = store_with_rings(tmp_path)
     ring, _badge, pulse, _wobble = types(kid)
-    s = Session(kits=lambda key: store.check_use("owner-1", 10, key))
+    s = Session(kits=lambda key: store.check_use(key))
     sid = s.project.scenes[0].id
     r = s.apply("add_mobject", {"scene_id": sid, "type": ring})
     s.apply("set_param", {"scene_id": sid, "mob_id": r, "name": "radius", "value": 2})
@@ -323,62 +315,22 @@ def test_an_unavailable_package_never_empties_a_project(tmp_path):
 
 def test_two_packages_with_one_class_or_package_cant_share_a_project(tmp_path):
     store, kid = store_with_rings(tmp_path)
-    other = store.add("owner-2", "Bo", package(), 5)["id"]  # another author's rings
-    loops = store.add("owner-3", "Cy", renamed_package("loops", "Loop", "Tag", "Grow", "Shake"), 5)["id"]
+    store.drop_missing(REPO, set())  # its folder left the repository: another one may bring a rings package now
+    other = from_github(store, "Circles", files=raw())
+    loops = from_github(store, "Loops", files=renamed_raw("loops", "Loop", "Tag", "Grow", "Shake"))
     s = Session(kits=lambda key: None)
     sid = s.project.scenes[0].id
     s.apply("add_mobject", {"scene_id": sid, "type": types(kid)[0]})
-    with pytest.raises(OpError, match="another customization called"):
+    with pytest.raises(OpError, match="another library called"):
         s.apply("add_mobject", {"scene_id": sid, "type": types(other)[0]})
     s.apply("add_mobject", {"scene_id": sid, "type": types(kid)[1]})  # the same library's other object is fine
     s.apply("add_mobject", {"scene_id": sid, "type": kit_type(loops, 1, "Loop")})
 
 
-def test_versions_and_deleting(tmp_path):
-    store, kid = store_with_rings(tmp_path)
-    store.add("owner-1", "Ada", package(manifest_json=manifest(version="1.1", description="Now rounder")), 5, kid)
-    assert [v["label"] for v in store.summary(store.kit(kid))["versions"]] == ["1.0", "1.1"]
-    assert {s.key for s in store.usable("owner-1")} == set(types(kid, 2))
-    assert ANIMATIONS[kit_type(kid, 2, "Pulse")].only == (kit_type(kid, 2, "Ring"),)
-    with pytest.raises(KitError, match="another of your customizations' classes"):
-        store.add("owner-1", "Ada", package(manifest_json=manifest(edit=renamed("loops"))), 5)
-    with pytest.raises(KitError, match="customization called rings already"):
-        store.add("owner-1", "Ada", package(manifest_json=manifest(edit=renamed("rings", "Loop", "Tag", "Grow", "Shake"))), 5)
-    with pytest.raises(KitError, match="keep the package name rings"):
-        store.add("owner-1", "Ada", renamed_package("loops", "Loop", "Tag", "Grow", "Shake"), 5, kid)
-    with pytest.raises(KitError, match="isn't yours"):
-        store.add("owner-2", "Bo", package(), 5, kid)
-    with pytest.raises(KitError, match="up to 1 customization. "):
-        store.add("owner-1", "Ada", renamed_package("loops", "Loop", "Tag", "Grow", "Shake"), 1)
-    store.unlist("owner-1", kid)
-    assert kid not in {k["id"] for k in store.owned("owner-1")}
-    assert MOBJECTS[types(kid)[0]].kit["class"] == "Ring"  # projects keep working
-
-
-def test_the_summary_lists_the_objects_and_animations(tmp_path):
-    store, kid = store_with_rings(tmp_path)
-    s = store.summary(store.kit(kid), "owner-1")
-    assert (s["kind"], s["package"], s["requires"], s["type"], s["mine"]) == ("library", "rings", ["networkx"],
-                                                                           types(kid)[0], True)
-    assert [(o["class"], o["name"]) for o in s["objects"]] == [("Ring", "Ring"), ("Badge", "Badge")]
-    assert [a["name"] for a in s["animations"]] == ["Pulse", "Wobble"]
-    assert store.spec(kid, 1).key == types(kid)[0]
-
-
-def test_demo_scenes_show_an_object_or_an_animation_on_it(tmp_path):
-    store, kid = store_with_rings(tmp_path)
-    ring, _badge, pulse, wobble = types(kid)
-    scene = demo_project(ring).scenes[0]
-    assert [m.type for m in scene.mobjects] == [ring] and scene.steps[0].animations[0].anim == "FadeIn"
-    scene = demo_project(pulse).scenes[0]
-    assert [m.type for m in scene.mobjects] == [ring] and scene.steps[0].animations[0].anim == pulse
-    assert [m.type for m in demo_project(wobble).scenes[0].mobjects] == ["Square"]
-
-
 def test_updating_keeps_settings_and_refuses_a_missing_animation(tmp_path):
     store, kid = store_with_rings(tmp_path)
     ring, _badge, pulse, _wobble = types(kid)
-    s = Session(kits=lambda key: store.check_use("owner-1", 10, key))
+    s = Session(kits=lambda key: store.check_use(key))
     sid = s.project.scenes[0].id
     r = s.apply("add_mobject", {"scene_id": sid, "type": ring})
     s.apply("set_param", {"scene_id": sid, "mob_id": r, "name": "radius", "value": 3})
@@ -388,14 +340,14 @@ def test_updating_keeps_settings_and_refuses_a_missing_animation(tmp_path):
     def more_settings(m):
         m["objects"][0]["params"].append({"name": "label", "kind": "str", "default": "AA"})
         m["objects"][0]["params"][0].update(max=2, default=1)  # radius 3 is past the new max
-    store.add("owner-1", "Ada", package(manifest_json=manifest(version="1.1", edit=more_settings)), 5, kid)
+    from_github(store, commit="2" * 40, manifest_json=manifest(version="1.1", edit=more_settings))
     assert s.apply("update_kit", {"kit_id": kid, "version": 2}) == {"objects": 1, "animations": 1}
     item = s.project.scenes[0].mobjects[0]
     assert item.type == kit_type(kid, 2, "Ring") and item.params["radius"] == 2 and item.params["label"] == "AA"
     anim = s.project.scenes[0].steps[0].animations[0]
     assert anim.anim == kit_type(kid, 2, "Pulse") and anim.params["bounce"] == 2.5
 
-    store.add("owner-1", "Ada", package(manifest_json=manifest(version="1.2", animations=[])), 5, kid)
+    from_github(store, commit="3" * 40, manifest_json=manifest(version="1.2", animations=[]))
     before = s.project.to_dict()
     with pytest.raises(OpError, match="has no Pulse animation, and step 1 of Scene1 plays it"):
         s.apply("update_kit", {"kit_id": kid, "version": 3})
@@ -405,22 +357,48 @@ def test_updating_keeps_settings_and_refuses_a_missing_animation(tmp_path):
 def test_new_uses_take_the_newest_version_and_projects_keep_theirs(tmp_path):
     kits, workspaces = kit_store_and_workspaces(tmp_path)
     ws, _ = workspaces.resolve(None, "1.1.1.1")
-    kid = kits.add(ws.owner_key, "Ada", package(), 5)["id"]
+    kid = from_github(kits)
     sid = ws.session.project.scenes[0].id
     r = ws.session.apply("add_mobject", {"scene_id": sid, "type": types(kid)[0]})
-    kits.add(ws.owner_key, "Ada", package(manifest_json=manifest(version="1.1")), 5, kid)
+    from_github(kits, commit="2" * 40, manifest_json=manifest(version="1.1"))
     ws.session.apply("add_play_step", {"scene_id": sid, "anim": types(kid)[2], "target_id": r})  # its version's
     ws.create()
     sid = ws.session.project.scenes[0].id
     with pytest.raises(OpError, match=f"older version of Rings: .* newest version, kit:{kid}:2:Ring"):
         ws.session.apply("add_mobject", {"scene_id": sid, "type": types(kid)[0]})
     ws.session.apply("add_mobject", {"scene_id": sid, "type": types(kid, 2)[0]})
-    kits.unlist(ws.owner_key, kid)
+    kits.drop_missing(REPO, set())
     ws.create()
-    with pytest.raises(OpError, match="was deleted"):
+    with pytest.raises(OpError, match="Rings isn't offered any more"):
         ws.session.apply("add_mobject", {"scene_id": ws.session.project.scenes[0].id, "type": types(kid, 2)[0]})
     workspaces.close()
     kits.close()
+
+
+def test_every_listed_library_is_everyones_and_nothing_else(tmp_path):
+    store, kid = store_with_rings(tmp_path)
+    loops = from_github(store, "Loops", files=renamed_raw("loops", "Loop", "Tag", "Grow", "Shake"))
+    ring = types(kid)[0]
+    assert [s.kit["class"] for s in store.usable()] == ["Loop", "Tag", "Grow", "Shake", "Ring", "Badge", "Pulse",
+                                                       "Wobble"]  # by name: loops, then rings
+    assert set(store.libraries()) == {"rings", "loops"} and store.libraries()["rings"]["author"] == "SavithOnline"
+    s = anyone(store)
+    s.apply("add_mobject", {"scene_id": s.project.scenes[0].id, "type": ring})
+    plain = Session()
+    with pytest.raises(OpError, match="aren't available"):
+        plain.apply("add_mobject", {"scene_id": plain.project.scenes[0].id, "type": ring})
+    with pytest.raises(OpError, match="doesn't exist"):
+        store.check_use(kit_type(kid, 1, "Nope"))
+    with pytest.raises(KitError, match="class of another library"):  # every editor offers both: no shared names
+        from_github(store, "Rings2", files=renamed_raw("rings2", "Ring", "Tag2", "Grow2", "Shake2"))
+    with pytest.raises(KitError, match="library called loops already"):
+        from_github(store, "Loops2", files=renamed_raw("loops", "Loop3", "Tag3", "Grow3", "Shake3"))
+    with pytest.raises(KitError, match="keep the package name rings"):
+        from_github(store, "Rings", commit="2" * 40, files=renamed_raw("hoops", "Hoop", "Tag4", "Grow4", "Shake4"))
+    assert store.drop_missing(REPO, {"Rings"}) == ["Loops"]
+    assert [k["class"] for k in store.listed()] == ["rings"] and store.readable(loops, 1)
+    assert MOBJECTS[kit_type(loops, 1, "Loop")].kit["class"] == "Loop"  # projects keep working
+    assert ANIMATIONS[types(kid)[2]].kit["category"] == "Rings"
 
 
 # ---------------------------------------------------------------------- the API
@@ -430,61 +408,24 @@ def client(tmp_path):
     return TestClient(create_app(web=WebConfig(data_dir=tmp_path)), base_url="http://localhost")
 
 
-def test_without_accounts_everyone_can_make_them(tmp_path):
+def test_the_palette_offers_every_library_to_everyone(tmp_path):
     c = client(tmp_path)
-    res = c.post("/api/kits", content=package(), headers=SEND)
-    assert res.status_code == 200, res.text
-    kit = res.json()["kit"]
-    assert (kit["kind"], kit["package"]) == ("library", "rings")
+    kid = from_github(c.app.state.kits)
     specs = c.get("/api/kits/specs").json()
     assert [m["label"] for m in specs["mobjects"]] == ["Ring", "Badge"]
-    assert [(a["label"], a["only"]) for a in specs["animations"]] == [("Pulse", [kit["type"]]), ("Wobble", [])]
-    assert specs["mobjects"][0]["kit"]["package"] == "rings"
-    assert c.get("/api/kits").json()["limit"] == 100
-    old = io.BytesIO()
-    with zipfile.ZipFile(old, "w") as z:
-        z.writestr("manifest.json", json.dumps({"manimkit": 2, "name": "Battery", "object": {"class": "Battery"}}))
-        z.writestr("kit.js", "export class Battery {}")
-    refused = c.post("/api/kits", content=old.getvalue(), headers=SEND)
-    assert refused.status_code == 400 and "kit.js" in refused.json()["error"]
-
-
-def test_a_customizations_page_lists_its_parts_and_the_demo_plays_them(tmp_path):
-    c = client(tmp_path)
-    kit = c.post("/api/kits", content=package(), headers=SEND).json()["kit"]
-    page = c.get(f"/api/kits/{kit['id']}").json()
-    assert page["license"] == "MIT" and page["readme"].startswith("# Rings")
-    ring, badge, pulse, wobble = page["parts"]
-    assert (ring["kind"], ring["name"], ring["class"]) == ("object", "Ring", "Ring")
-    assert [s["name"] for s in ring["settings"]] == ["radius", "tint"]
-    assert (pulse["kind"], pulse["name"], pulse["introducer"], pulse["runTime"]) == ("animation", "Pulse", True, 0.8)
-    plan = c.get(f"/api/kits/{kit['id']}/demo").json()["plan"]
-    assert [k["class"] for k in plan["kits"]] == ["Ring"]
-    plan = c.get(f"/api/kits/{kit['id']}/demo?anim=Pulse").json()["plan"]
-    assert [k["class"] for k in plan["kits"]] == ["Ring", "Pulse"]
-    assert c.get(f"/api/kits/{kit['id']}/demo?anim=Nope").status_code == 404
-    still = c.get(f"/api/kits/{kit['id']}/demo?still=1").json()["plan"]
-    assert [s["kind"] for s in still["steps"]] == ["wait"]
-    files = c.get(f"/api/libraries/{kit['id']}/1").json()
+    ring = types(kid)[0]
+    assert [(a["label"], a["only"]) for a in specs["animations"]] == [("Pulse", [ring]), ("Wobble", [])]
+    assert specs["mobjects"][0]["kit"]["package"] == "rings" and specs["mobjects"][0]["kit"]["category"] == "Rings"
+    files = c.get(f"/api/libraries/{kid}/1").json()
     assert files["package"] == "rings" and "rings/Shapes.py" in files["files"]
-    assert c.get(f"/api/kits/{kit['id']}/1/manifest.json").status_code == 404  # no file route any more
-
-
-def test_the_author_changes_the_description_until_a_new_manifest_brings_another(tmp_path):
-    c = client(tmp_path)
-    kit = c.post("/api/kits", content=package(), headers=SEND).json()["kit"]
-    describe = lambda text: c.post(f"/api/kits/{kit['id']}/describe", json={"description": text}, headers=HEADERS)  # noqa: E731
-    assert describe("  Round   things.  ").json()["kits"][0]["description"] == "Round things."
-    assert describe("word " * 26).status_code == 400
-    c.post(f"/api/kits/{kit['id']}/versions", content=package(manifest_json=manifest(version="1.1")), headers=SEND)
-    assert c.get("/api/kits").json()["kits"][0]["description"] == "Round things."
-    c.post(f"/api/kits/{kit['id']}/versions", content=package(manifest_json=manifest(
-        version="1.2", description="Rounder.")), headers=SEND)
-    assert c.get("/api/kits").json()["kits"][0]["description"] == "Rounder."
+    assert c.get(f"/api/libraries/{kid}/9").status_code == 404
+    for path in ("/api/kits", "/api/kits-gallery", f"/api/kits/{kid}", f"/api/kits/{kid}/demo", "/api/admin/kits"):
+        assert c.get(path).status_code == 404, path  # no uploads, gallery, pages or reviews any more
+    assert c.post("/api/kits", content=b"x", headers=HEADERS).status_code in (404, 405)
 
 
 def test_the_sandbox_page_runs_locked_down(tmp_path):
-    """Customizations' Python runs only in web/sandbox/: framed by this site alone, sandboxed even if opened
+    """The libraries' Python runs only in web/sandbox/: framed by this site alone, sandboxed even if opened
     directly, allowed the site's /static/ files, Pyodide and PubChem (not the site's API, not other sites)."""
     c = client(tmp_path)
     res = c.get("/static/sandbox/engine.html")
@@ -498,11 +439,13 @@ def test_the_sandbox_page_runs_locked_down(tmp_path):
     app_page = c.get("/app")
     assert app_page.headers["x-frame-options"] == "DENY"
     guide = c.get("/manimkit", follow_redirects=False)
-    assert guide.status_code == 301 and guide.headers["location"] == "/docs/customizations#writing"
-    assert '<h2 id="writing">' in c.get("/docs/customizations").text
+    assert guide.status_code == 301 and guide.headers["location"] == "/docs/libraries#writing"
+    old = c.get("/docs/customizations", follow_redirects=False)
+    assert old.status_code == 301 and old.headers["location"] == "/docs/libraries"
+    assert '<h2 id="writing">' in c.get("/docs/libraries").text
 
 
-def test_the_guest_mcp_cant_use_customizations(tmp_path):
+def test_the_guest_mcp_cant_use_libraries(tmp_path):
     from manimator.server.McpScene import SceneSpecError, build_project
 
     store, kid = store_with_rings(tmp_path)
@@ -520,24 +463,24 @@ def kit_store_and_workspaces(tmp_path):
 
 def test_only_versions_nothing_offers_any_more_may_go(tmp_path):
     store = KitStore(tmp_path)
-    kid = store.add("owner-1", "Ada", package(), 5)["id"]
-    for label in ("1.1", "1.2", "1.3"):
-        store.add("owner-1", "Ada", package(manifest_json=manifest(version=label)), 5, kid)
+    kid = from_github(store)
+    for n, label in enumerate(("1.1", "1.2", "1.3"), start=2):
+        from_github(store, commit=str(n) * 40, manifest_json=manifest(version=label))
     assert store.unneeded() == [(kid, 1), (kid, 2), (kid, 3)]
-    gallery = from_github(store)
-    from_github(store, commit="2" * 40, manifest_json=manifest(version="1.1"))
-    assert [k for k in store.unneeded() if k[0] == gallery] == [(gallery, 1)]
-    store.take_down(kid)
-    assert store.unneeded() == [(gallery, 1)]
+    loops = from_github(store, "Loops", files=renamed_raw("loops", "Loop", "Tag", "Grow", "Shake"))
+    store.drop_missing(REPO, {"Rings"})
+    assert [k for k in store.unneeded() if k[0] == loops] == [(loops, 1)]
+    store._q("UPDATE versions SET status = 'taken_down' WHERE kit_id = ?", (kid,))  # from when that was possible
+    assert store.unneeded() == [(loops, 1)]
 
 
 def test_an_older_version_goes_for_good_once_no_project_or_undo_step_uses_it(tmp_path):
     kits, workspaces = kit_store_and_workspaces(tmp_path)
     ws, _ = workspaces.resolve(None, "1.1.1.1")
-    kid = kits.add(ws.owner_key, "Ada", package(), 5)["id"]
+    kid = from_github(kits)
     ws.session.apply("add_mobject", {"scene_id": ws.session.project.scenes[0].id, "type": types(kid)[0]})
     ws.flush_now()
-    kits.add(ws.owner_key, "Ada", package(manifest_json=manifest(version="1.1")), 5, kid)
+    from_github(kits, commit="2" * 40, manifest_json=manifest(version="1.1"))
     assert workspaces.prune_kits() == 0
     ws.session.apply("update_kit", {"kit_id": kid, "version": 2})
     ws.save_soon()
@@ -551,12 +494,12 @@ def test_an_older_version_goes_for_good_once_no_project_or_undo_step_uses_it(tmp
     kits.close()
 
 
-def test_a_deleted_customization_goes_with_the_last_project_that_used_it(tmp_path):
+def test_a_removed_library_goes_with_the_last_project_that_used_it(tmp_path):
     kits, workspaces = kit_store_and_workspaces(tmp_path)
     ws, _ = workspaces.resolve(None, "1.1.1.1")
-    kid = kits.add(ws.owner_key, "Ada", package(), 5)["id"]
+    kid = from_github(kits)
     ws.session.apply("add_mobject", {"scene_id": ws.session.project.scenes[0].id, "type": types(kid)[0]})
-    kits.unlist(ws.owner_key, kid)
+    kits.drop_missing(REPO, set())
     assert workspaces.prune_kits() == 0 and kits.kit(kid) is not None
     ws.delete(ws.current_id)
     assert workspaces.prune_kits() == 0 and workspaces.prune_kits() == 1
@@ -569,14 +512,14 @@ def test_a_chat_means_the_projects_version_by_a_class_name(tmp_path):
     from manimator.server.McpScene import KitAccess, Rules, build_project
 
     store = KitStore(tmp_path)
-    kid = store.add("owner-1", "Ada", package(), 5)["id"]
-    store.add("owner-1", "Ada", package(manifest_json=manifest(version="1.1")), 5, kid)
+    kid = from_github(store)
+    from_github(store, commit="2" * 40, manifest_json=manifest(version="1.1"))
     used = Project.new()
     used.scenes[0].mobjects.append(ops.create_mobject(used.scenes[0], types(kid)[0]))
-    usable = {s.kit["class"]: s.key for s in reversed(store.usable("owner-1"))}
+    usable = {s.kit["class"]: s.key for s in reversed(store.usable())}
     assert usable["Ring"] == types(kid, 2)[0]
     scene = {"objects": [{"name": "r", "type": "Ring"}], "steps": [{"play": [{"anim": "Pulse", "target": "r"}]}]}
-    rules = Rules(kits=KitAccess(check=lambda key: store.check_use("owner-1", 5, key, key.startswith(f"kit:{kid}:1")),
+    rules = Rules(kits=KitAccess(check=lambda key: store.check_use(key, key.startswith(f"kit:{kid}:1")),
                                  usable=usable, prefer=frozenset(ops.kit_types_in(used))))
     built = build_project(scene, rules).scenes[0]
     assert (built.mobjects[0].type, built.steps[0].animations[0].anim) == (types(kid)[0], types(kid)[2])

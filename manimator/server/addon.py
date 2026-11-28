@@ -29,7 +29,7 @@ class Core:
 
     web: Any  # WebConfig
     store: Any  # WorkspaceStore: the visitors' workspaces
-    kits: Any  # KitStore: customizations
+    kits: Any  # KitStore: libraries
     http: Any  # client for other services (tests pass one that never leaves the machine), or None
     current: Callable  # FastAPI dependency: the workspace of the visitor making the request
     csp: str  # the pages' Content-Security-Policy, as the add-on changed it

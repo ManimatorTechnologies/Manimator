@@ -8,7 +8,9 @@ A web app for building [Manim](https://www.manim.community) videos with buttons,
 - Add methods and animations from menus.
 - Play it on the canvas, and make the video, right in your browser.
 
-You never have to write code. **Python** downloads the Manim script generated from your project, so you can keep editing it by hand.
+You never have to write code. **Download** gives you your project as a ZIP for Manim Community (`Scenes.py` with every scene, and the pictures, fonts and libraries it uses), so you can keep working on it in code.
+
+Besides Manim's own objects, the editor offers the objects and animations of every library in [ManimKit](https://github.com/ManimatorTechnologies/ManimKit) (such as chemistry), to everyone. Add a library there with a pull request.
 
 Use it at [manimator.app](https://manimator.app), or run it on your own computer.
 
@@ -29,7 +31,7 @@ python -m venv .venv
 
 This starts the server and opens <http://127.0.0.1:8000/> in your browser. Keep the console window open while you work; close it (or press Ctrl+C) to stop Manimator. Use `--port 8080` for another port and `--no-open` to skip opening the browser.
 
-It starts on the **Projects** screen. Every project is kept on the server as you edit, so there is nothing to save: pick a card to continue one, or **New Project** to start one. A card's **⋮** menu renames or deletes it. In the editor, click **Manimator** (top left) or File → All Projects to go back. **Download** (Ctrl+S) gives you a copy of the project as a file.
+It starts on the **Projects** screen. Every project is kept on the server as you edit, so there is nothing to save: pick a card to continue one, or **New Project** to start one. A card's **⋮** menu renames or deletes it. In the editor, click **Manimator** (top left) or File → All Projects to go back. **Download** (Ctrl+S) gives you a copy of the project as Python for Manim.
 
 Projects and uploads live in `%LOCALAPPDATA%\Manimator` (or `--data-dir`). Videos are made by your browser and never stored on the server. Your projects belong to your browser through a cookie: another browser, a private window or clearing cookies starts an empty workspace, so download anything you want to keep.
 
@@ -43,7 +45,7 @@ install `RequirementsDev.txt` instead; those need ffmpeg and a LaTeX distributio
 
 | Area | What it does |
 |---|---|
-| **Objects → +** | The **+** in the Objects panel opens a list of about 90 objects in categories, with a search box. Click one, then click the canvas. You can also drag it onto the canvas. Helpers (Brace, Surround, Underline, Cross, and so on) attach to the object you have selected. Graphs, groups and other objects with no spot of their own are added right away. See **Objects** below. |
+| **Objects → +** | The **+** in the Objects panel opens a list of about 90 objects in categories (plus a category for each library), with a search box. Click one, then click the canvas. You can also drag it onto the canvas. Helpers (Brace, Surround, Underline, Cross, and so on) attach to the object you have selected. Graphs, groups and other objects with no spot of their own are added right away. See **Objects** below. |
 | **Canvas** | Shows the scene's first frame, drawn by the browser engine (a port of Manim), so it matches the final video. **Space** (or F5) plays the scene; the bar under it moves to any moment. Click to select (click again on the same spot to reach objects underneath). Drag to move, use the arrow keys to nudge (Shift for bigger steps), and right-click for animations, layers and "add object here". Objects that appear later through an animation are drawn faded. Grid and Snap are in the bar above it. |
 | **Inspector → Properties** | Size, text and LaTeX, stroke/fill colors from Manim's palette, opacity, position, rotation, scale and layer. To change a number, drag its label sideways. |
 | **Inspector → Methods** | Setup calls that run once, in order, such as `next_to`, `align_to`, `to_edge`, `rotate`, `scale` or `set_color`. |
@@ -100,7 +102,7 @@ Some of this works around problems in Manim 0.21 itself:
 - A transformation brings back every object in the grid's lists, even ones that faded out. Objects join those lists when they come on screen and leave them when they go.
 - VectorScene's `show_ghost_movement`, `coords_to_vector` and `lock_in_faded_grid` fail in Manim 0.21, so they aren't offered.
 
-Undo and redo cover everything (Ctrl+Z / Ctrl+Y). Ctrl+S downloads the project as a `.manimator` file, which is plain JSON. Help → Keyboard shortcuts lists the rest.
+Undo and redo cover everything (Ctrl+Z / Ctrl+Y). Ctrl+S downloads the project as a ZIP of Python for Manim. Help → Keyboard shortcuts lists the rest.
 
 Rendered videos play in the render window, with a **Download video** button. They are kept only in the page: download the ones you want to keep.
 
@@ -111,7 +113,7 @@ browser UI (Preact + htm, manimator/web) ──HTTP──► FastAPI (manimator/
                                                      │  edits: named operations with undo (session.py)
                                                      │  one private workspace per browser, projects on disk (web.py)
                                                      ▼
-                         project JSON ──► codegen.py (call trees) ──┬── Python printer ─► "Download Python" (Manim script)
+                         project JSON ──► codegen.py (call trees) ──┬── Python printer ─► "Download" (ZIP)
                                                                      └── plan.py ─► scene plan (JSON) ─► browser engine
                                                                           (manimator/web/js/engine: a port of Manim with a Canvas2D
                                                                            Cairo camera) ─► canvas, playback and MP4 (WebCodecs)

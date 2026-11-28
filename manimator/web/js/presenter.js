@@ -1,9 +1,10 @@
 // Presenting: a presentation's scenes and videos one after another, full screen, the way ManimPresenter plays a
 // folder of rendered scenes. Each item plays once and holds its last frame. → ↓ Space Page Down: next; ← ↑ Page Up:
 // back; Home / End; F: full screen; Esc: leave. A click pauses or plays.
-// Scenes come one of three ways, the account's setting (Account page): "live" draws them with the engine as they
-// play; "render" renders every scene in this browser before starting (nothing is kept); "stored" plays the renders
-// kept in the account's storage, rendering and saving first the ones missing or out of date.
+// Every scene is rendered in this browser before it starts, and kept here (LocalFiles.js) so it renders again only
+// once it changes; videos added to a presentation are kept here too. A saved copy (presentations.js) is all videos on
+// the server, so it starts at once on any device. Only a browser that can't make videos draws scenes live, with the
+// engine, as they play.
 // Every presentation opens on a plain blank "Start" item in the first item's background colour (no text), so the
 // first press or click plays the first scene (like a Scene0 placeholder in ManimPresenter). The first item loads
 // behind it, so it starts at once.
@@ -11,12 +12,14 @@
 // the scene's first frame is drawn.
 
 import { html, useEffect, useRef, useState } from "./lib.js";
-import { get, sendWithProgress } from "./api.js";
+import { get } from "./api.js";
+import { getRender, getVideo, putRender } from "./LocalFiles.js";
 import { emit, loadEngine, project, status, store } from "./store.js";
 import { Icon } from "./ui.js";
 
-export function present(id) {
-  store.presenting = { id };
+/** Present a presentation, or (`saved`) a saved copy of one. */
+export function present(id, saved = false) {
+  store.presenting = { id, saved };
   store.menu = null;
   emit();
   document.documentElement.requestFullscreen?.().catch(() => {}); // still inside the click that asked for it
@@ -31,7 +34,8 @@ function leave() {
 }
 
 export function PresenterLayer() {
-  return store.presenting ? html`<${Presenter} key=${store.presenting.id} id=${store.presenting.id} />` : null;
+  const p = store.presenting;
+  return p ? html`<${Presenter} key=${p.id} id=${p.id} saved=${!!p.saved} />` : null;
 }
 
 const fetchAsset = (name) => fetch(`/api/assets/${encodeURIComponent(name)}`, { credentials: "same-origin" });
@@ -84,70 +88,89 @@ async function startItem(items) {
   const first = items.find((it) => it.kind !== "missing");
   let color = "#000000";
   if (first?.kind === "scene") color = first.plan?.background ?? color;
-  else if (first?.kind === "video") color = await videoBackground(first.url);
+  else if (first?.kind === "video") color = await videoBackground(first.src);
   return { id: "start", kind: "start", name: "Start", color, seconds: START_SECONDS };
 }
 
-/** Every item ready to play: `src` (a video's address) for videos and rendered scenes; live scenes keep their plan. */
-async function prepare(data, signal, onStep) {
-  const items = data.items.map((it) => ({ ...it, src: it.kind === "video" ? it.url : null }));
-  let mode = data.mode;
-  const scenes = items.filter((it) => it.kind === "scene");
-  if (mode === "stored") for (const it of scenes) it.src = it.render;
-  if (mode === "live" || !scenes.some((it) => !it.src)) return { items, mode };
-  const exporter = await import("./engine/export.js");
-  if (!exporter.canMakeVideos()) {
-    status(`${exporter.UNSUPPORTED} Playing the scenes live instead.`, "error");
-    for (const it of scenes) it.src = mode === "stored" ? it.src : null;
-    return { items, mode: "live" };
-  }
-  const { BuildCache } = await import("./engine/plan/build.js");
-  const { openSandbox, usesKits } = await import("./sandboxed.js");
-  const cache = new BuildCache();
-  const todo = [...new Map(scenes.filter((it) => !it.src).map((it) => [`${it.scene}-${it.hash}`, it])).values()];
-  const made = new Map();
-  const sandbox = todo.some((it) => usesKits(it.plan)) ? await openSandbox({ fetchAsset }) : null;
+const videoExt = (v) => (/webm/.test(v.type) ? "webm" : /quicktime/.test(v.type) ? "mov"
+  : (/\.(mp4|m4v|webm|mov)$/i.exec(v.name ?? "")?.[1]?.toLowerCase() ?? "mp4"));
+
+/** Every item ready to play: `src` (a video's address) and `blob`/`ext` (the video itself, for a saved copy) for
+ *  videos and rendered scenes. Scenes kept in this browser at their current hash play as they are; the rest are
+ *  rendered and kept. Videos kept in another browser are "missing". `live`: this browser can't make videos, so the
+ *  scenes keep their plans to be drawn as they play (`needVideos`: throw instead). If it fails or is cancelled, the
+ *  blob: addresses made so far are let go; once ready, the caller lets go of the items' blob: addresses. */
+export async function prepare(data, signal, onStep, { needVideos = false } = {}) {
+  const made = [];
+  const keep = (blob) => {
+    const src = URL.createObjectURL(blob);
+    made.push(src);
+    return src;
+  };
   let finished = false;
+  let sandbox = null;
   try {
+    const items = [];
+    for (const it of data.items) {
+      if (it.kind === "video" && it.local) {
+        const kept = await getVideo(it.local);
+        items.push(kept ? { ...it, src: keep(kept.blob), blob: kept.blob, ext: videoExt(kept) }
+          : { id: it.id, kind: "missing", name: it.name, elsewhere: true });
+      } else if (it.kind === "video") {
+        items.push({ ...it, src: it.url }); // a saved copy's, on the server
+      } else if (it.kind === "scene") {
+        const kept = await getRender(data.project, it.scene, it.hash);
+        items.push(kept ? { ...it, src: keep(kept.blob), blob: kept.blob, ext: kept.ext } : { ...it, src: null });
+      } else {
+        items.push(it);
+      }
+    }
+    const scenes = items.filter((it) => it.kind === "scene");
+    const todo = [...new Map(scenes.filter((it) => !it.src).map((it) => [`${it.scene}-${it.hash}`, it])).values()];
+    if (!todo.length) {
+      finished = true;
+      return { items, live: false };
+    }
+    const exporter = await import("./engine/export.js");
+    if (!exporter.canMakeVideos()) {
+      if (needVideos) throw new Error(exporter.UNSUPPORTED);
+      status(`${exporter.UNSUPPORTED} Playing the scenes live instead.`, "error");
+      for (const it of scenes) it.src = null;
+      finished = true;
+      return { items, live: true };
+    }
+    const { BuildCache } = await import("./engine/plan/build.js");
+    const { openSandbox, usesKits } = await import("./sandboxed.js");
+    const cache = new BuildCache();
+    const rendered = new Map();
+    sandbox = todo.some((it) => usesKits(it.plan)) ? await openSandbox({ fetchAsset }) : null;
+    let unkept = false;
     for (let i = 0; i < todo.length; i += 1) {
       const it = todo[i];
       const label = `Rendering ${it.name} (${i + 1} of ${todo.length})`;
       onStep(label, i / todo.length);
-      const options = {
-        signal, cache, fetchAsset,
-        onProgress: (f) => onStep(label, (i + f * (mode === "stored" ? 0.8 : 1)) / todo.length),
-      };
-      // customizations' code runs only in the sandbox (sandboxed.js)
+      const options = { signal, cache, fetchAsset, onProgress: (f) => onStep(label, (i + f) / todo.length) };
+      // libraries' code runs only in the sandbox (sandboxed.js)
       const video = usesKits(it.plan) ? await sandbox.video(it.plan, data.quality, options)
         : await exporter.makeVideo(it.plan, data.quality, options);
-      let src = URL.createObjectURL(video.blob);
-      if (mode === "stored") { // keep it in the account, so next time it plays at once (on any device)
-        try {
-          const url = `/api/renders?project=${data.project}&scene=${it.scene}&hash=${it.hash}&ext=${video.ext}`;
-          const res = await sendWithProgress(url, video.blob,
-            (f) => onStep(`Saving ${it.name} (${i + 1} of ${todo.length})`, (i + 0.8 + 0.2 * f) / todo.length), signal);
-          URL.revokeObjectURL(src);
-          src = res.url;
-        } catch (err) {
-          if (err?.name === "AbortError") throw err;
-          status(`${it.name} plays from this browser only: ${err.message}`, "error");
-          mode = "render"; // the rest are made for this time only
-        }
+      try { // kept in this browser: next time it plays at once, until the scene changes
+        await putRender(data.project, it.scene, it.hash, video.blob, video.ext);
+      } catch {
+        if (!unkept) status("This browser has no room to keep the rendered scenes: they render again next time.", "error");
+        unkept = true;
       }
-      made.set(`${it.scene}-${it.hash}`, src);
+      rendered.set(`${it.scene}-${it.hash}`, { src: keep(video.blob), blob: video.blob, ext: video.ext });
     }
+    for (const it of scenes) if (!it.src) Object.assign(it, rendered.get(`${it.scene}-${it.hash}`));
     finished = true;
+    return { items, live: false };
   } finally {
     sandbox?.close();
-    if (!finished) { // cancelled or failed: the videos made so far are let go (they can be large)
-      for (const src of made.values()) if (src.startsWith("blob:")) URL.revokeObjectURL(src);
-    }
+    if (!finished) for (const src of made) URL.revokeObjectURL(src); // (they can be large)
   }
-  for (const it of scenes) if (!it.src) it.src = made.get(`${it.scene}-${it.hash}`);
-  return { items, mode };
 }
 
-function Presenter({ id }) {
+function Presenter({ id, saved }) {
   const [phase, setPhase] = useState({ kind: "loading" }); // loading | preparing | ready | failed
   const [index, setIndex] = useState(0);
   const [onScreen, setOnScreen] = useState(0); // the item whose picture is up (a live scene: once its first frame is)
@@ -175,20 +198,17 @@ function Presenter({ id }) {
     const signal = abort.current.signal;
     (async () => {
       try {
-        const data = await get(`/api/presentations/${id}/play`);
+        const data = await get(saved ? `/api/saved/${id}/play` : `/api/presentations/${id}/play`);
         setName(data.name);
         if (!data.items.length) throw new Error("This presentation has nothing in it yet.");
-        const [ready, start] = await Promise.all([
-          prepare(data, signal, (label, progress) => setPhase({ kind: "preparing", label, progress })),
-          startItem(data.items),
-        ]);
-        items.current = [start, ...ready.items];
+        const ready = await prepare(data, signal, (label, progress) => setPhase({ kind: "preparing", label, progress }));
         blobUrls.current = ready.items.map((it) => it.src).filter((s) => s?.startsWith("blob:"));
+        items.current = [await startItem(ready.items), ...ready.items];
         const live = ready.items.filter((it) => it.kind === "scene" && !it.src);
         if (live.length) {
           const { createSandboxedEngine, usesKits } = await import("./sandboxed.js");
           const { createEngine } = await import("./engine/index.js");
-          // scenes with customizations play in the sandbox (their code never runs on this page)
+          // scenes with libraries play in the sandbox (their code never runs on this page)
           const made = live.some((it) => usesKits(it.plan))
             ? await createSandboxedEngine({ canvas: canvas.current, fetchAsset })
             : await createEngine({ canvas: canvas.current, fetchAsset });
@@ -357,7 +377,8 @@ function Presenter({ id }) {
       <canvas ref=${canvas} class=${up?.kind === "scene" && !up.src ? "on" : ""} />
       ${up?.kind === "start" && html`<div class="pr-blank" style=${`background:${up.color}`} />`}
       ${up?.kind === "missing" && html`<div class="pr-slate">
-        <b>${up.name}</b><span>This scene or video was deleted. Press → to go on.</span></div>`}
+        <b>${up.name}</b><span>${up.elsewhere ? "This video is kept in another browser, where it was added."
+          : "This scene was deleted."} Press → to go on.</span></div>`}
     </div>
     ${phase.kind === "loading" && html`<div class="pr-card"><div class="pr-spin" /></div>`}
     ${phase.kind === "preparing" && html`<div class="pr-card">

@@ -1,7 +1,7 @@
-// Customizations' code (server/kits.py) never runs on this page: scenes that use them are drawn, played, rendered
+// Libraries' code (server/kits.py) never runs on this page: scenes that use them are drawn, played, rendered
 // and pictured in a sandboxed frame (web/sandbox/), and this module talks to it. createSandboxedEngine() has the
 // engine's own API (engine/index.js), so the editor, the presenter and the stage use it the same way; openSandbox()
-// makes videos and card pictures. Scenes without customizations keep using the engine directly.
+// makes videos and card pictures. Scenes without libraries keep using the engine directly.
 //
 // Everything the frame sends is treated as untrusted: only pictures (ImageBitmaps), numbers, Blobs and short texts
 // are taken from it, and it only gets the visitor's uploads that the scene's plan names.
@@ -11,9 +11,9 @@ import { planAssets } from "./engine/plan/build.js";
 const PAGE = "/static/sandbox/engine.html";
 const BOOT_MS = 30000;
 const CALL_MS = 20000;
-const STUCK = "A customization stopped responding (it may loop forever), so it was stopped.";
-export const NOT_STARTED = "The customizations' sandbox didn't start.";
-// How long a request with customizations may take: the first one loads Python (Pyodide) and the library, which a
+const STUCK = "A library stopped responding (it may loop forever), so it was stopped.";
+export const NOT_STARTED = "The libraries' sandbox didn't start.";
+// How long a request with libraries may take: the first one loads Python (Pyodide) and the library, which a
 // slow connection makes slow. Anything else that runs this long is stuck.
 const PYTHON_MS = 180000;
 
@@ -21,14 +21,14 @@ const defaultFetchAsset = (name) => fetch(`/api/assets/${encodeURIComponent(name
 
 const packages = new Map(); // "library:version" -> its package (a promise; versions never change)
 
-/** A customization version's package, {id, version, package, requires, files: {path: text}}
- *  (server/api.py library_package). The Code view (codeview.js) gets its script's this way too. */
-export function libraryPackage(lib) {
+/** A library version's package, {id, version, package, requires, files: {path: text}}
+ *  (server/api.py library_package). */
+function libraryPackage(lib) {
   const key = `${lib.id}:${lib.version}`;
   if (!packages.has(key)) {
     const p = fetch(`/api/libraries/${encodeURIComponent(lib.id)}/${Number(lib.version)}`,
       { credentials: "same-origin" }).then(async (r) => {
-      if (!r.ok) throw new Error(`${lib.package ?? "A customization"} couldn't be loaded (${r.status}).`);
+      if (!r.ok) throw new Error(`${lib.package ?? "A library"} couldn't be loaded (${r.status}).`);
       const body = await r.json();
       return { id: lib.id, version: lib.version, package: String(body.package), requires: body.requires ?? [],
         files: body.files ?? {} };
@@ -39,7 +39,7 @@ export function libraryPackage(lib) {
   return packages.get(key);
 }
 
-/** {"library:version": package} for the customizations of `plans`: from `given` when the caller has them (the
+/** {"library:version": package} for the libraries of `plans`: from `given` when the caller has them (the
  *  chat's player gets them with the scene), else fetched from the site. */
 export async function kitSources(plans, given = null) {
   const out = {};
@@ -56,15 +56,13 @@ export async function kitSources(plans, given = null) {
   return out;
 }
 
-/** Whether a scene plan uses customizations (and so must go to the sandbox). */
+/** Whether a scene plan uses libraries (and so must go to the sandbox). */
 export const usesKits = (plan) => Array.isArray(plan?.kits) && plan.kits.length > 0;
 
-/** One sandboxed frame. `title`: what runs in it; `stuck`: the message when it stops answering. The Code view
- *  (codeview.js) uses one for its Python. */
+/** One sandboxed frame, where libraries' code runs. */
 export class Box {
-  constructor(fetchAsset = defaultFetchAsset, { page = PAGE, bootMs = BOOT_MS, title = "Customizations", stuck = STUCK } = {}) {
+  constructor(fetchAsset = defaultFetchAsset, { page = PAGE, bootMs = BOOT_MS } = {}) {
     this.fetchAsset = fetchAsset;
-    this.stuck = stuck;
     this.assets = new Set(); // the uploads the frame may have (the plans' files)
     this.waits = new Map();
     this.last = Promise.resolve(); // the newest request's answer (the frame answers them one at a time, in order)
@@ -76,7 +74,7 @@ export class Box {
     this.frame.setAttribute("sandbox", "allow-scripts");
     this.frame.setAttribute("aria-hidden", "true");
     this.frame.tabIndex = -1;
-    this.frame.title = title;
+    this.frame.title = "Libraries";
     // on screen (1 px, invisible), so the browser doesn't slow it down as a hidden frame
     this.frame.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;border:0;pointer-events:none";
     this.ready = new Promise((resolve, reject) => {
@@ -102,8 +100,6 @@ export class Box {
         if (this.onFrame) this.onFrame(m.bitmap);
         else m.bitmap.close();
       }
-    } else if (m.event === "output") { // print() and errors of the Code view's Python
-      this.onOutput?.(String(m.text ?? "").slice(0, 20000), m.stream === "out" ? "out" : "err");
     } else if (m.event === "progress") {
       this.progress.get(m.job)?.(Math.min(1, Math.max(0, Number(m.fraction) || 0)));
     } else if (m.need === "asset") {
@@ -140,12 +136,12 @@ export class Box {
   }
 
   /** A request to the frame; a frame that doesn't answer within `timeout` ms is stopped (0: no limit). The frame
-   *  answers one request at a time, in order (sandbox/main.js, code.js), so the time starts when the requests before
+   *  answers one request at a time, in order (sandbox/main.js), so the time starts when the requests before
    *  this one are answered: a slow one (Python loading for the first time) doesn't use up the time of the requests
    *  waiting behind it, which would stop a frame that is working. */
   async call(op, args = {}, timeout = CALL_MS) {
     await this.ready;
-    if (this.dead) throw new Error(this.deathReason ?? this.stuck);
+    if (this.dead) throw new Error(this.deathReason ?? STUCK);
     const id = this.nextId;
     this.nextId += 1;
     const answer = new Promise((resolve, reject) => {
@@ -167,7 +163,7 @@ export class Box {
     if (!this.dead) this.frame.contentWindow?.postMessage(message, "*");
   }
 
-  kill(reason = this.stuck) {
+  kill(reason = STUCK) {
     if (this.dead) return;
     this.dead = true;
     this.deathReason = reason;
@@ -208,7 +204,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
     bitmap.close();
   }
 
-  /** The frame, made again (with the scene shown) if a stuck customization had it stopped. */
+  /** The frame, made again (with the scene shown) if a stuck library had it stopped. */
   async function frame() {
     if (box && !box.dead) return box;
     box = new Box(fetchAsset, { page, bootMs });
@@ -335,7 +331,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
   return engine;
 }
 
-/** A sandboxed frame for making videos and card pictures of scenes that use customizations. close() when done. */
+/** A sandboxed frame for making videos and card pictures of scenes that use libraries. close() when done. */
 export async function openSandbox({ fetchAsset = defaultFetchAsset } = {}) {
   const box = new Box(fetchAsset);
   let jobs = 0;

@@ -1,7 +1,7 @@
-// The sandbox: the only place customizations' code (Python libraries, server/kits.py) runs for the editor. The app
+// The sandbox: the only place libraries' code (Python libraries, server/kits.py) runs for the editor. The app
 // frames engine.html with sandbox="allow-scripts", so this page has a unique origin: none of the visitor's cookies or
 // storage, no way into the app's page, its API, popups or navigation, and its CSP (server/api.py) lets it load only
-// the site's engine, Pyodide (the browser's Python, loaded the first time a scene uses a customization) and the
+// the site's engine, Pyodide (the browser's Python, loaded the first time a scene uses a library) and the
 // science data sources a library may read (PubChem).
 //
 // The app (web/js/sandboxed.js) sends requests {id, op, ...}; each gets {id, ok, result | error}. Pictures go back
@@ -37,7 +37,7 @@ function fetchAsset(name) {
 }
 
 let fontsLoading = null;
-/** The engine's fonts, for pictures and videos made without the editor's engine: a customization's Python may write
+/** The engine's fonts, for pictures and videos made without the editor's engine: a library's Python may write
  *  text the plan doesn't show (the editor's engine loads them when it starts). */
 const fonts = () => (fontsLoading ??= loadOpentype()
   .then((opentype) => loadFonts(new URL("../fonts", import.meta.url).href, opentype)));

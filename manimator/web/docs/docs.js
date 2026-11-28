@@ -5,8 +5,8 @@
 const MOVED = {
   start: "/docs#first-steps", objects: "/docs/objects#objects", inspector: "/docs/objects#inspector",
   scenes: "/docs/objects#scenes", animation: "/docs/animation", videos: "/docs/videos",
-  downloads: "/docs/videos#project-file", presentations: "/docs/presentations", customizations: "/docs/customizations",
-  ai: "/docs/ai", keys: "/docs/shortcuts", making: "/docs/customizations#writing",
+  downloads: "/docs/videos#python", presentations: "/docs/presentations", customizations: "/docs/libraries",
+  ai: "/docs/ai", keys: "/docs/shortcuts", making: "/docs/libraries#writing",
 };
 const moved = location.pathname === "/docs" && MOVED[location.hash.slice(1)];
 if (moved) location.replace(moved);

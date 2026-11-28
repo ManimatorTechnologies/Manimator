@@ -34,8 +34,8 @@ MAX_STEPS = 150
 MAX_DURATION = 600.0  # seconds
 MAX_PROBLEMS = 15
 FILE_TYPES = ("ImageMobject", "SVGMobject")  # need an uploaded file, which a chat has no way to give
-KIT_REFUSED = ("custom objects and animations (customizations) can be used only through the Manimator connector "
-               "signed in to the user's account")
+KIT_REFUSED = ("library objects and animations (from Manimator's libraries) can be used only through the Manimator "
+               "connector signed in to the user's account")
 _KEPT_PARAM = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 _OBJECT_FIELDS = ("name", "type", "params", "style", "position", "rotation", "scale", "z_index", "z", "methods",
@@ -69,7 +69,7 @@ def _names(items) -> str:
 
 
 def _label(key, version: str = "") -> str:
-    """How a type is named in messages: a customization by its class name, and (`version` "label" or "number") by its
+    """How a type is named in messages: a library by its class name, and (`version` "label" or "number") by its
     version too, to tell two versions of one apart ("Battery 1.1", "Battery #2")."""
     spec = ops.kit_spec(key) if is_kit_type(key) else None
     if spec is None or not spec.kit:
@@ -124,9 +124,9 @@ def _class_name(title) -> str:
 
 @dataclass(frozen=True)
 class KitAccess:
-    """The customizations (server/kits.py) an account may put in scenes, as the editor allows them: `check(key)`
-    raises OpError unless it may add that type now (Workspace.check_kit); `usable` maps class names to the type to
-    add (its own packages, its library's approved ones). Types in `keep` (already in the scene being changed) stay
+    """The libraries (server/kits.py) an account may put in scenes, as the editor allows them: `check(key)` raises
+    OpError unless it may add that type now (Workspace.check_kit); `usable` maps class names to the type to add (each
+    library's newest version). Types in `keep` (already in the scene being changed) stay
     whatever check() says, as the editor keeps them; `prefer` (used anywhere in the project) decides which version a
     class name means."""
 
@@ -157,9 +157,9 @@ class KitAccess:
 
 @dataclass(frozen=True)
 class Rules:
-    """What a scene may hold. Guests: no files, MAX_OBJECTS/MAX_STEPS, no customizations. An account (the User MCP):
+    """What a scene may hold. Guests: no files, MAX_OBJECTS/MAX_STEPS, no libraries. An account (the User MCP):
     the editor's own limits, files the account uploaded in Manimator (`assets` checks a name, as session.coerce
-    does), and its customizations (`kits`)."""
+    does), and its libraries (`kits`)."""
 
     max_objects: int = MAX_OBJECTS
     max_steps: int = MAX_STEPS
@@ -171,7 +171,7 @@ GUEST = Rules()
 
 
 def _kept_values(given) -> dict:
-    """Settings of a customization that isn't available any more, kept as they were (there is no list of its
+    """Settings of a library that isn't available any more, kept as they were (there is no list of its
     settings to check them against): only the kinds of value a package's settings can have."""
     def plain(v):
         if isinstance(v, bool) or isinstance(v, int) or isinstance(v, float) and math.isfinite(v):
@@ -246,7 +246,7 @@ class _Builder:
                 pass
 
     def custom(self, where: str, name, kind: str) -> str | None:
-        """The customization `name` means ("kit:<id>:<version>", or the class name of one the account can use), if it
+        """The library `name` means ("kit:<id>:<version>", or the class name of one the account can use), if it
         may go in this scene: None when `name` isn't one, "" when it is but can't (reported)."""
         access = self.rules.kits
         key = name if is_kit_type(name) else access.named(name) if access is not None and isinstance(name, str) \
@@ -265,12 +265,12 @@ class _Builder:
             try:
                 access.check(key)
             except OpError as e:
-                self.problem(where, f"{name}: {e} Customizations this account can use: {access.listing(kind)}")
+                self.problem(where, f"{name}: {e} Libraries this account can use: {access.listing(kind)}")
                 return ""
         return key
 
     def kit_names(self, kind: str) -> list[str]:
-        """Class names of the account's customizations of this kind, for "did you mean"."""
+        """Class names of the account's libraries of this kind, for "did you mean"."""
         access = self.rules.kits
         if access is None:
             return []
@@ -344,7 +344,7 @@ class _Builder:
             if name is not None:
                 where += f" ({name})"
             kind = data.get("type")
-            custom = self.custom(where, kind, "object")  # a customization (server/kits.py)
+            custom = self.custom(where, kind, "object")  # a library (server/kits.py)
             if custom == "":
                 if isinstance(name, str):
                     self.broken.add(name)
@@ -382,7 +382,7 @@ class _Builder:
         """Everything about one object except its type and name."""
         self.unknown_fields(where, data, _OBJECT_FIELDS)
         spec = MOBJECTS[item.type]
-        if spec.blocked:  # a customization that isn't available any more: kept as it was, never drawn
+        if spec.blocked:  # a library that isn't available any more: kept as it was, never drawn
             item.params = _kept_values(data.get("params"))
             item.style = _kept_values(data.get("style"))
         else:
@@ -533,7 +533,7 @@ class _Builder:
             return None
         self.unknown_fields(where, data, _ANIM_FIELDS)
         key = data.get("anim")
-        custom = self.custom(where, key, "animation")  # a customization (server/kits.py)
+        custom = self.custom(where, key, "animation")  # a library (server/kits.py)
         if custom == "":
             return None
         key = custom or key
@@ -576,7 +576,7 @@ class _Builder:
                 self.problem(where, f"{_label(key)} only works on {_names(_label(k, how) for k in spec.only)} "
                                     f"(not on a {_label(item.type, how)})")
                 return None
-        if spec.blocked:  # a customization that isn't available any more: kept as it was
+        if spec.blocked:  # a library that isn't available any more: kept as it was
             return AnimationItem(key, target, _kept_values(given))
         self.settings(spec.params, values, given, f"{where}.params", _label(key))
         self.required_refs(spec.params, values, f"{where}.params", _label(key))
@@ -615,13 +615,13 @@ class _Builder:
 
 
 def kit_clash(project: Project) -> str:
-    """Why the project can't hold its customizations together ("" if it can): two different packages (or versions of
+    """Why the project can't hold its libraries together ("" if it can): two different packages (or versions of
     one) with the same class name or Python module, which the Python download can't import side by side."""
     for key in ops.kit_types_in(project):
         clashes = ops.kit_clashes(project, key)
         if clashes:
             used = [key, *(k for k, _name in clashes)]
-            return (f"two different customizations called {clashes[0][1]} ({', '.join(used)}): a project can use "
+            return (f"two different libraries called {clashes[0][1]} ({', '.join(used)}): a project can use "
                     "only one version of one; use the same version's types everywhere")
     return ""
 
@@ -670,7 +670,7 @@ def scene_spec(scene: Scene) -> dict:
     for m in scene.mobjects:
         spec = MOBJECTS[m.type]
         obj: dict = {"name": m.name, "type": m.type}
-        # a customization that isn't available any more has no settings list: its values go back as they are
+        # a library that isn't available any more has no settings list: its values go back as they are
         params = copy.deepcopy(m.params) if spec.blocked else changed(spec.params, m.params)
         if params:
             obj["params"] = params
@@ -1024,10 +1024,10 @@ Changing a saved project:
 """
 
 
-GUIDE_KITS = """## The user's customizations
-Custom objects and animations the user made in Manimator or added from its gallery. Use them like the built-in ones:
-the name below as "type" (objects) or "anim" (animations), with "params". An animation marked "only on X" was made for
-the custom object X and plays only on it. GetProject shows scenes that have them with their exact type
+GUIDE_KITS = """## Libraries
+Objects and animations from Manimator's libraries (Python packages from its ManimKit repository, such as chemistry).
+Use them like the built-in ones: the name below as "type" (objects) or "anim" (animations), with "params". An
+animation marked "only on X" was made for the library object X and plays only on it. GetProject shows scenes that have them with their exact type
 ("kit:<id>:<version>", or "kit:<id>:<version>:<Class>" for an object's animation): keep it as it is.
 - In the chat the player runs their code and plays them.
 - PreviewAnimation and the layout checks can't draw them (their code runs only in the user's browser): the frames
@@ -1050,8 +1050,8 @@ def _kit_line(spec) -> str:
 
 def guide(user: bool = False, kits=(), limits: str = "") -> str:
     """The ReadMe text: how scenes are written, then every type, style, method, animation and scene type. The User
-    MCP's adds how projects are saved (`limits`: each plan's projects, "Free 3, Pro 30"), and the account's
-    customizations (`kits`: their specs)."""
+    MCP's adds how projects are saved (`limits`: each plan's projects, "Free 3, Pro 30"), and the libraries'
+    objects and animations (`kits`: their specs)."""
     custom = [GUIDE_KITS, *(_kit_line(s) for s in kits), ""] if kits else []
     projects = GUIDE_PROJECTS.replace(" ({limits})", f" ({limits})" if limits else "")
     lines = [GUIDE_HEAD, *([projects] if user else []), *custom, "## Object types",

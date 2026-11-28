@@ -1,11 +1,11 @@
-"""The gallery's customizations, read from a GitHub repository (MANIMATOR_KITS_REPO, like "ManimatorTechnologies/ManimKit").
+"""The libraries, read from a GitHub repository (MANIMATOR_KITS_REPO, like "ManimatorTechnologies/ManimKit").
 
-Each folder Libraries/<Name> on the repository's branch is one customization: the manifest.json, README.md, license
-and package folder a .manimkit file holds (server/kits.py). People add theirs there with a pull request. Once one is
-merged, GitHub tells the site (its webhook posts to /api/kits/github, signed with MANIMATOR_KITS_SECRET) and the site
-reads the branch again: a new folder joins the gallery, a folder whose files changed gets a new version, and one that
-is gone leaves the gallery (projects that use it keep it). The site also looks every SYNC_EVERY seconds, in case a
-webhook went missing. The files pass the checks an upload passes; their code never runs here.
+Each folder Libraries/<Name> on the repository's branch is one library: its manifest.json, README.md, license and
+package folder (server/kits.py). People add theirs there with a pull request. Once one is merged, GitHub tells the
+site (its webhook posts to /api/kits/github, signed with MANIMATOR_KITS_SECRET) and the site reads the branch again:
+a new folder joins every visitor's editor, a folder whose files changed gets a new version, and one that is gone
+leaves the editor (projects that use it keep it). The site also looks every SYNC_EVERY seconds, in case a webhook
+went missing. The files are checked (server/kits.py); their code never runs here.
 """
 
 from __future__ import annotations
@@ -52,14 +52,14 @@ def read_archive(data: bytes) -> dict[str, dict[str, bytes]]:
 
 
 class GitHubKits:
-    """Keeps the gallery in step with one branch of a GitHub repository."""
+    """Keeps the libraries in step with one branch of a GitHub repository."""
 
     def __init__(self, kits: KitStore, repo: str, branch: str = "main", secret: str = "", http=None,
                  every: float = SYNC_EVERY, changed=None):
         if not REPO_RE.match(repo):
             raise ValueError(f"not a GitHub repository: {repo!r} (owner/name)")
         self.kits, self.repo, self.branch, self.secret, self.every = kits, repo, branch, secret, every
-        self.changed = changed  # called when a look changed the gallery (old versions may go: kits_changed)
+        self.changed = changed  # called when a look changed the libraries (old versions may go: kits_changed)
         self._own_http = http is None
         self._http = http or httpx.Client(timeout=30, headers={"User-Agent": "Manimator"})
         self._lock = threading.Lock()  # one look at a time

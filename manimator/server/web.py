@@ -38,22 +38,23 @@ NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}
 IMAGE_FORMATS = {"PNG", "JPEG", "GIF", "BMP", "WEBP"}
 MAX_PIXELS = 16_000_000
+# videos: presentations keep theirs in the browser (web/js/LocalFiles.js); the server keeps them only in saved copies
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime"}
-# data files for the Code view's scripts: no size limit of their own, only the plan's storage
+# data files that scripts in the Code view read, from when the editor had one: no longer uploaded, but those kept are
+# still served, listed and deleted like other uploads, and go in the Python download with their script
 DATA_TYPES = {".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json", ".txt": "text/plain",
               # molecules, for chemistry libraries (manimchem): served as plain text, never as a page
               ".mol": "text/plain", ".sdf": "text/plain", ".xml": "text/plain"}
 ASSET_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-               ".bmp": "image/bmp", ".webp": "image/webp", ".svg": "image/svg+xml", **VIDEO_TYPES, **DATA_TYPES}
-MAX_VIDEO_BYTES = 100 * 1024 * 1024  # one uploaded video (presentations play them between scenes)
-MAX_RENDER_BYTES = 200 * 1024 * 1024  # one scene rendered in the browser and kept for presentations
-MAX_KIT_BYTES = 4 * 1024 * 1024  # one .manimkit file (server/kits.py: a Python library may be this large)
+               ".bmp": "image/bmp", ".webp": "image/webp", ".svg": "image/svg+xml", **DATA_TYPES}
+MAX_SAVED_ITEM_BYTES = 200 * 1024 * 1024  # one scene or video of a saved copy of a presentation
 PRESENTATION_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 ITEM_ID_RE = re.compile(r"^[0-9a-f]{8}$")
-RENDER_RE = re.compile(r"^([0-9a-f]{16})-([0-9a-f]{10})-([0-9a-f]{16})\.(mp4|webm)$")  # project-scene-hash
-MAX_PRESENTATIONS = 100
+LOCAL_VIDEO_RE = re.compile(r"^[0-9a-f]{16}$")  # a video kept in a browser (web/js/LocalFiles.js)
+SAVED_FILE_RE = re.compile(r"^\d{1,3}\.(mp4|webm|mov|m4v)$")
+SAVED_PENDING_SECONDS = 3600  # a saved copy still being sent after this long was given up
+UNUSED_ASSET_GRACE_SECONDS = 3600  # an upload no project uses goes once it is this old (drop_unused_assets)
 MAX_ITEMS = 200
-PRESENTATION_MODES = ("live", "render", "stored")
 THUMB_MAX = (640, 360)  # pixels
 THUMB_MAX_BYTES = 512 * 1024
 
@@ -76,12 +77,10 @@ class WebConfig:
     asset_quota: int = 40 * 1024 * 1024
     max_project_bytes: int = 2 * 1024 * 1024
     max_projects: int = 20  # projects one visitor can keep
-    max_kits: int = 100  # customizations one visitor can keep (server/kits.py)
-    admins: frozenset = frozenset()  # account emails that look after the gallery: reports, taking down (MANIMATOR_ADMINS)
     limits: ProjectLimits = field(default_factory=ProjectLimits)
     site_url: str = ""  # the site's address, e.g. https://studio.example.com (else taken from each request)
-    # the GitHub repository the gallery's customizations come from, "owner/name" (server/github.py), its branch, and
-    # the secret its webhook signs with
+    # the GitHub repository the libraries come from, "owner/name" (server/github.py), its branch, and the secret its
+    # webhook signs with
     kits_repo: str = ""
     kits_branch: str = "main"
     kits_secret: str = ""
@@ -107,7 +106,6 @@ class WebConfig:
             session_ttl=num("MANIMATOR_SESSION_DAYS", 90) * 24 * 3600,
             max_workspaces=num("MANIMATOR_MAX_WORKSPACES", 300, int),
             max_projects=num("MANIMATOR_MAX_PROJECTS", 20, int),
-            admins=frozenset(e.strip().lower() for e in env("MANIMATOR_ADMINS", "").split(",") if e.strip()),
             site_url=env("MANIMATOR_SITE_URL", "").strip().rstrip("/"),
             kits_repo=repo,
             kits_branch=env("MANIMATOR_KITS_BRANCH", "").strip() or "main",
@@ -140,7 +138,7 @@ class Bucket:
 
 # per kind of request: (requests per second, burst)
 RATES = {"op": (40, 120), "upload": (0.4, 6), "auth": (0.1, 8), "plan": (10, 40), "thumb": (0.5, 10)}
-# how often the sweeper looks for customization versions no project uses (sooner when told: kits_changed), about
+# how often the sweeper looks for library versions no project uses (sooner when told: kits_changed), about
 # when an idle editor's undo steps are let go (memory_ttl)
 KIT_PRUNE_EVERY = 1800
 
@@ -161,7 +159,7 @@ class Workspace:
 
     def __init__(self, wid: str, root: Path, cfg: WebConfig, user: dict | None = None, kits=None):
         self.id = wid
-        self.kits = kits  # the customizations (server/kits.py KitStore), or None
+        self.kits = kits  # the libraries (server/kits.py KitStore), or None
         self.root = root
         self.cfg = cfg
         self.user = user  # {"id", "email"} for a signed-in account, None for a guest
@@ -453,8 +451,6 @@ class Workspace:
             try:
                 (self._file(pid)).unlink(missing_ok=True)
                 self._history_file(pid).unlink(missing_ok=True)
-                for render in self.renders_dir.glob(f"{pid}-*") if self.renders_dir.is_dir() else []:
-                    render.unlink(missing_ok=True)  # its scenes' stored videos
             except OSError:
                 pass
             self._drop_thumbs(pid)
@@ -601,22 +597,17 @@ class Workspace:
             with self.lock:
                 self._unsaved = True
 
-    # ------------------------------------------------------------------ customizations (server/kits.py)
-    @property
-    def owner_key(self) -> str:
-        """Who owns the customizations made here: the account, or (without accounts) this visitor."""
-        return self.user["id"] if self.user else self.id
-
+    # ------------------------------------------------------------------ libraries (server/kits.py)
     def check_kit(self, key: str, project: Project | None = None) -> None:
-        """Raise unless this visitor may add the custom type `key` to `project` now (the Session asks about the open
-        one): a version the project uses already stays usable in it, anything new takes the newest."""
+        """Raise unless the library type `key` may be added to `project` now (the Session asks about the open one): a
+        version the project uses already stays usable in it, anything new takes the newest."""
         if self.kits is None:
-            raise OpError("Customizations aren't switched on here.")
+            raise OpError("Libraries aren't switched on here.")
         m = KIT_TYPE_RE.match(key) if isinstance(key, str) else None
         project = self.session.project if project is None else project
         used = m is not None and any(KIT_TYPE_RE.match(k).group(1, 2) == m.group(1, 2)
                                      for k in ops.kit_types_in(project))
-        self.kits.check_use(self.owner_key, self.plan.kits, key, used)
+        self.kits.check_use(key, used)
 
     # ------------------------------------------------------------------ uploaded files
     def check_asset(self, name: str) -> str:
@@ -658,35 +649,8 @@ class Workspace:
         if not target.exists():
             self._room_for(len(data))
             target.write_bytes(data)
-        return stored
-
-    def add_video(self, filename: str, tmp: Path, digest: str) -> str:
-        """Keep an uploaded video (already written to `tmp`, its sha256 `digest`): checked, then moved in."""
-        base = Path(str(filename).replace("\\", "/")).name
-        ext = Path(base).suffix.lower()
-        if ext not in VIDEO_TYPES:
-            raise OpError("Upload an MP4, WebM or MOV video.")
-        check_video(tmp, ext)
-        stem = re.sub(r"[^A-Za-z0-9_-]", "_", Path(base).stem)[:40] or "video"
-        stored = f"{stem}-{digest[:8]}{ext}"
-        target = self.assets_dir / stored
-        if not target.exists():
-            self._room_for(tmp.stat().st_size)
-            os.replace(tmp, target)
-        return stored
-
-    def add_data(self, filename: str, tmp: Path, digest: str) -> str:
-        """Keep an uploaded data file for the Code view (already written to `tmp`, its sha256 `digest`)."""
-        base = Path(str(filename).replace("\\", "/")).name
-        ext = Path(base).suffix.lower()
-        if ext not in DATA_TYPES:
-            raise OpError("Upload a CSV, TSV, JSON, TXT, MOL, SDF or XML file.")
-        stem = re.sub(r"[^A-Za-z0-9_-]", "_", Path(base).stem)[:40] or "data"
-        stored = f"{stem}-{digest[:8]}{ext}"
-        target = self.assets_dir / stored
-        if not target.exists():
-            self._room_for(tmp.stat().st_size)
-            os.replace(tmp, target)
+        else:
+            os.utime(target)  # uploaded again: as new (drop_unused_assets leaves it while it is placed)
         return stored
 
     def delete_asset(self, name: str) -> None:
@@ -695,11 +659,12 @@ class Workspace:
             raise OpError("That file is already gone.")
         path.unlink(missing_ok=True)
 
-    # ------------------------------------------------------------------ storage: uploads and stored renders
-    # (project files don't count: they are small, and the plan's project limit covers them)
+    # ------------------------------------------------------------------ storage: uploaded pictures and saved copies
+    # (project files don't count: they are small, and the plan's project limit covers them; nor does what presentations
+    # keep in the browser: rendered scenes and videos)
     @property
-    def renders_dir(self) -> Path:
-        return self.root / "renders"
+    def saved_dir(self) -> Path:
+        return self.root / "saved"
 
     def tmp_file(self) -> Path:
         """A new file to stream a large upload into (in the workspace, so it can be moved in place)."""
@@ -713,88 +678,185 @@ class Workspace:
                 pass
         return folder / f"{secrets.token_hex(8)}.part"
 
+    def _saved_bytes(self) -> int:
+        return sum(p.stat().st_size for p in self.saved_dir.glob("*/*") if p.is_file()) if self.saved_dir.is_dir() else 0
+
     def storage_used(self) -> int:
-        return sum(p.stat().st_size for d in (self.assets_dir, self.renders_dir) if d.is_dir()
-                   for p in d.iterdir() if p.is_file())
+        pictures = sum(p.stat().st_size for p in self.assets_dir.iterdir() if p.is_file()) if self.assets_dir.is_dir() else 0
+        return pictures + self._saved_bytes()
 
     def storage(self) -> dict:
-        """What the storage bar shows: the plan's room, what is used, and every file in it."""
+        """What the storage bar shows: the plan's room, what is used, every uploaded file and every saved copy."""
         files = []
         for p in sorted(self.assets_dir.iterdir()) if self.assets_dir.is_dir() else []:
             if p.is_file():
-                ext = p.suffix.lower()
-                kind = "video" if ext in VIDEO_TYPES else "data" if ext in DATA_TYPES else "picture"
+                kind = "data" if p.suffix.lower() in DATA_TYPES else "picture"
                 files.append({"name": p.name, "kind": kind, "size": p.stat().st_size, "modified": p.stat().st_mtime})
-        scene_names = {}
-        for p in sorted(self.renders_dir.iterdir()) if self.renders_dir.is_dir() else []:
-            m = RENDER_RE.match(p.name)
-            if not m or not p.is_file():
-                continue
-            pid, sid = m.group(1), m.group(2)
-            if pid not in scene_names:
-                try:
-                    scene_names[pid] = {s.id: s.name for s in self.read_project(pid).scenes}
-                except OpError:
-                    scene_names[pid] = {}
-            project = self._index["projects"].get(pid, {}).get("name", "Deleted project")
-            files.append({"name": p.name, "kind": "render", "size": p.stat().st_size, "modified": p.stat().st_mtime,
-                          "label": f"{project}: {scene_names[pid].get(sid, 'deleted scene')}"})
-        totals = {k: sum(f["size"] for f in files if f["kind"] == k) for k in ("video", "picture", "data", "render")}
-        return {"used": sum(totals.values()), "quota": self.plan.asset_quota, "videos": totals["video"],
-                "pictures": totals["picture"], "data": totals["data"], "renders": totals["render"], "files": files}
+        with self._io:
+            copies = [{"id": sid, "name": c["name"], "size": self._copy_bytes(sid), "created": c.get("created", 0)}
+                      for sid, c in self._saved_copies().items() if c.get("done")]
+        totals = {k: sum(f["size"] for f in files if f["kind"] == k) for k in ("picture", "data")}
+        saved = sum(c["size"] for c in copies)
+        return {"used": saved + sum(totals.values()), "quota": self.plan.asset_quota, "saved": saved,
+                "pictures": totals["picture"], "data": totals["data"], "files": files, "copies": copies}
 
-    def render_path(self, name: str) -> Path | None:
-        if not isinstance(name, str) or not RENDER_RE.match(name):
+    def drop_unused_assets(self) -> list[str]:
+        """Delete the uploaded files no project uses: not the open one, nor any other project's file, nor an undo step
+        of either (the editor's, or the history an AI chat's changes leave). One uploaded in the last hour stays: it
+        may not be placed in an object yet. Returns the names deleted."""
+        if not self.assets_dir.is_dir():
+            return []
+        now = time.time()
+        with self._io:
+            candidates = {p.name for p in self.assets_dir.iterdir()
+                          if p.is_file() and now - p.stat().st_mtime > UNUSED_ASSET_GRACE_SECONDS}
+            if not candidates:
+                return []
+            unused = candidates - self.session.mentioned(candidates)
+            for path in self.projects_dir.iterdir() if self.projects_dir.is_dir() else []:
+                if not unused:
+                    break
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    return []  # can't tell what it uses: keep everything
+                unused = {n for n in unused if n not in text}
+            for name in unused:
+                (self.assets_dir / name).unlink(missing_ok=True)
+        return sorted(unused)
+
+    def _drop_old_files(self) -> None:
+        """What presentations kept on the server before they kept it in the browser (until 2026-11-28): scenes rendered
+        for "Stored" playback, uploaded videos, and the playback setting. They go."""
+        old = self.root / "renders"
+        if old.is_dir():
+            shutil.rmtree(old, ignore_errors=True)
+        for p in self.assets_dir.iterdir() if self.assets_dir.is_dir() else []:
+            if p.suffix.lower() in VIDEO_TYPES and p.is_file():
+                p.unlink(missing_ok=True)
+        (self.root / "prefs.json").unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------ saved copies of presentations
+    # saved.json: {"saved": {id: {"name", "project", "created", "done": bool, "items": [{"kind": "scene"|"video",
+    # "name", "file": "<n>.<ext>", "size"}]}}}; the files in saved/<id>/. A fixed copy: every scene rendered (in the
+    # browser that saved it) and every video, so it plays at once on any device. It stays when its project goes.
+    @property
+    def _saved_file(self) -> Path:
+        return self.root / "saved.json"
+
+    def _saved_copies(self) -> dict:
+        try:
+            data = json.loads(self._saved_file.read_text(encoding="utf-8"))
+            copies = {k: v for k, v in data["saved"].items() if PRESENTATION_ID_RE.match(k) and isinstance(v, dict)}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            copies = {}
+        stale = [k for k, v in copies.items() if not v.get("done")
+                 and time.time() - v.get("created", 0) > SAVED_PENDING_SECONDS]  # sending it broke off
+        for k in stale:
+            copies.pop(k)
+            shutil.rmtree(self.saved_dir / k, ignore_errors=True)
+        if stale:
+            self._write_saved(copies)
+        return copies
+
+    def _write_saved(self, copies: dict) -> None:
+        tmp = self._saved_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"saved": copies}), encoding="utf-8")
+        os.replace(tmp, self._saved_file)
+
+    def _copy(self, copies: dict, sid) -> dict:
+        c = copies.get(sid) if isinstance(sid, str) else None
+        if c is None:
+            raise OpError("That saved presentation doesn't exist any more.")
+        return c
+
+    def _copy_bytes(self, sid: str) -> int:
+        folder = self.saved_dir / sid
+        return sum(p.stat().st_size for p in folder.iterdir() if p.is_file()) if folder.is_dir() else 0
+
+    def start_saved(self, prid: str) -> str:
+        """A new saved copy of a presentation, empty until its scenes and videos are sent (add_saved_item)."""
+        with self._io:
+            p = self._presentation(self._synced_presentations(), prid)
+            copies = self._saved_copies()
+            sid = secrets.token_hex(6)
+            while sid in copies:
+                sid = secrets.token_hex(6)
+            copies[sid] = {"name": p.get("name", ""), "project": p.get("project"), "created": time.time(),
+                           "done": False, "items": []}
+            self._write_saved(copies)
+            return sid
+
+    def add_saved_item(self, sid: str, kind: str, name: str, ext: str, tmp: Path) -> None:
+        """The next scene (rendered in the browser) or video of a saved copy being sent, already written to `tmp`."""
+        if kind not in ("scene", "video"):
+            raise OpError("Unknown item.")
+        ext = f".{str(ext).lower().lstrip('.')}"
+        if ext not in VIDEO_TYPES:
+            raise OpError("Send an MP4, WebM or MOV video.")
+        check_video(tmp, ext)
+        with self._io:
+            copies = self._saved_copies()
+            c = self._copy(copies, sid)
+            if c.get("done"):
+                raise OpError("That presentation is saved already.")
+            if len(c["items"]) >= MAX_ITEMS:
+                raise OpError(f"A presentation holds up to {MAX_ITEMS} scenes and videos.")
+            size = tmp.stat().st_size
+            if self.storage_used() + size > self.plan.asset_quota:
+                raise OpError(self._limit_message(f"Your storage holds up to {_size(self.plan.asset_quota)}"))
+            folder = self.saved_dir / sid
+            folder.mkdir(parents=True, exist_ok=True)
+            file = f"{len(c['items'])}{ext}"
+            os.replace(tmp, folder / file)
+            c["items"].append({"kind": kind, "name": str(name or "")[:120] or ("Scene" if kind == "scene" else "Video"),
+                               "file": file, "size": size})
+            self._write_saved(copies)
+
+    def finish_saved(self, sid: str) -> None:
+        with self._io:
+            copies = self._saved_copies()
+            c = self._copy(copies, sid)
+            if not c["items"]:
+                raise OpError("That presentation has nothing in it to save.")
+            c["done"] = True
+            c["created"] = time.time()
+            self._write_saved(copies)
+
+    def rename_saved(self, sid: str, name) -> None:
+        with self._io:
+            copies = self._saved_copies()
+            self._copy(copies, sid)["name"] = self.clean_name(name)
+            self._write_saved(copies)
+
+    def delete_saved(self, sid: str) -> None:
+        with self._io:
+            copies = self._saved_copies()
+            self._copy(copies, sid)
+            copies.pop(sid)
+            shutil.rmtree(self.saved_dir / sid, ignore_errors=True)
+            self._write_saved(copies)
+
+    def saved_copy(self, sid: str) -> dict:
+        with self._io:
+            c = self._copy(self._saved_copies(), sid)
+            if not c.get("done"):
+                raise OpError("That presentation is still being saved.")
+            return {"id": sid, **c}
+
+    def saved_path(self, sid: str, file: str) -> Path | None:
+        if not PRESENTATION_ID_RE.match(sid or "") or not SAVED_FILE_RE.match(file or ""):
             return None
-        path = self.renders_dir / name
+        path = self.saved_dir / sid / file
         return path if path.is_file() else None
 
-    def find_render(self, pid: str, sid: str, digest: str) -> str | None:
-        for ext in ("mp4", "webm"):
-            name = f"{pid}-{sid}-{digest}.{ext}"
-            if (self.renders_dir / name).is_file():
-                return name
-        return None
-
-    def _scene_renders(self, pid: str, sid: str) -> list[Path]:
-        return [p for p in self.renders_dir.glob(f"{pid}-{sid}-*") if p.is_file()] if self.renders_dir.is_dir() else []
-
-    def replaced_render_bytes(self, pid: str, sid: str) -> int:
-        """The size of the scene's stored renders, which a new render of it replaces (room it may use)."""
-        return sum(p.stat().st_size for p in self._scene_renders(pid, sid))
-
-    def keep_render(self, pid: str, sid: str, digest: str, ext: str, tmp: Path) -> str:
-        """Keep a scene rendered in the browser; older renders of the scene go (only once the new one fits)."""
-        if ext not in ("mp4", "webm"):
-            raise OpError("Send an MP4 or WebM video.")
-        check_video(tmp, f".{ext}")
-        name = f"{pid}-{sid}-{digest}.{ext}"
-        if not RENDER_RE.match(name):
-            raise OpError("Unknown scene.")
-        self.renders_dir.mkdir(exist_ok=True)
-        with self._io:
-            old = self._scene_renders(pid, sid)
-            freed = sum(p.stat().st_size for p in old)
-            if self.storage_used() - freed + tmp.stat().st_size > self.plan.asset_quota:
-                raise OpError(self._limit_message(f"Your storage holds up to {_size(self.plan.asset_quota)}"))
-            for p in old:
-                p.unlink(missing_ok=True)
-            os.replace(tmp, self.renders_dir / name)
-        return name
-
-    def delete_renders(self, name: str | None = None) -> None:
-        """Delete one stored render, or all of them."""
-        if name is not None:
-            path = self.render_path(name)
-            if path is None:
-                raise OpError("That render is already gone.")
-            path.unlink(missing_ok=True)
-        elif self.renders_dir.is_dir():
-            shutil.rmtree(self.renders_dir, ignore_errors=True)
-
     # ------------------------------------------------------------------ presentations
-    # presentations.json: {"presentations": {id: {"name", "project", "created", "modified", "items": [item]}}};
-    # an item is {"id", "kind": "scene", "scene": scene id} or {"id", "kind": "video", "file": asset name}.
+    # presentations.json: {"presentations": {id: {"name", "project", "created", "modified", "items": [item],
+    # "follows": bool, "named": bool}}}; an item is {"id", "kind": "scene", "scene": scene id} or
+    # {"id", "kind": "video", "local": id, "name", "size"} (a video kept in a browser: web/js/LocalFiles.js; the server
+    # never has it). Every project has a presentation, made for it when the list is read:
+    # one that "follows" (never reordered) keeps to its project's scenes, and one never renamed to its project's name.
+    # A presentation goes with its project.
     @property
     def _presentations_file(self) -> Path:
         return self.root / "presentations.json"
@@ -817,35 +879,86 @@ class Workspace:
             raise OpError("That presentation doesn't exist any more.")
         return p
 
+    def _synced_presentations(self) -> dict:
+        """The presentations, after giving each project one and keeping those that follow their projects current."""
+        self._drop_old_files()
+        data = self._read_presentations()
+        before = json.dumps(data, sort_keys=True)
+        for p in data.values():  # videos from when they were uploaded to the server (gone: _drop_old_files)
+            if isinstance(p.get("items"), list):
+                p["items"] = [i for i in p["items"] if isinstance(i, dict)
+                              and (i.get("kind") != "video" or LOCAL_VIDEO_RE.match(str(i.get("local", ""))))]
+        projects = self._index["projects"]
+        data = {prid: p for prid, p in data.items() if p.get("project") in projects}
+        have = {p.get("project") for p in data.values()}
+        for pid, entry in projects.items():
+            if pid not in have:
+                when = entry.get("created", 0) or time.time()
+                prid = secrets.token_hex(6)
+                while prid in data:
+                    prid = secrets.token_hex(6)
+                data[prid] = {"name": entry["name"], "project": pid, "created": when, "modified": when, "items": [],
+                              "follows": True}
+        for p in data.values():
+            entry = projects[p["project"]]
+            if not p.get("named"):
+                p["name"] = entry["name"]
+            if p.get("follows"):
+                try:
+                    scenes = [s.id for s in self.read_project(p["project"]).scenes]
+                except OpError:
+                    continue
+                ids = {i.get("scene"): i.get("id") for i in p.get("items", []) if i.get("kind") == "scene"}
+                p["items"] = [{"id": ids.get(sid) or secrets.token_hex(4), "kind": "scene", "scene": sid}
+                              for sid in scenes]
+        if json.dumps(data, sort_keys=True) != before:
+            self._write_presentations(data)
+        return data
+
     def list_presentations(self) -> list[dict]:
         with self._io:
             out = []
-            for prid, p in self._read_presentations().items():
+            for prid, p in self._synced_presentations().items():
                 project = self._index["projects"].get(p.get("project"))
+                try:  # the project's last edit, which its card picture goes by (as on the Projects page)
+                    edited = self._file(p["project"]).stat().st_mtime
+                except OSError:
+                    edited = project.get("created", 0)
+                if p["project"] == self.current_id:
+                    edited = max(edited, project.get("opened", 0))
                 out.append({"id": prid, "name": p.get("name", ""), "project": p.get("project"),
+                            "project_modified": edited, "project_current": p["project"] == self.current_id,
                             "project_name": project["name"] if project else None, "items": len(p.get("items", [])),
                             "videos": sum(1 for i in p.get("items", []) if i.get("kind") == "video"),
                             "created": p.get("created", 0), "modified": p.get("modified", 0)})
-        return sorted(out, key=lambda x: -x["modified"])
+            for sid, c in self._saved_copies().items():
+                if not c.get("done"):
+                    continue
+                project = self._index["projects"].get(c.get("project"))
+                try:
+                    edited = self._file(c["project"]).stat().st_mtime if project else 0
+                except OSError:
+                    edited = project.get("created", 0)
+                out.append({"id": sid, "saved": True, "name": c.get("name", ""), "project": c.get("project"),
+                            "project_modified": edited, "project_current": c.get("project") == self.current_id,
+                            "project_name": project["name"] if project else None, "items": len(c["items"]),
+                            "videos": sum(1 for i in c["items"] if i["kind"] == "video"),
+                            "size": self._copy_bytes(sid), "created": c["created"], "modified": c["created"]})
+        return sorted(out, key=lambda x: -max(x["modified"], 0 if x.get("saved") else x["project_modified"]))
 
-    def create_presentation(self, name, pid: str) -> str:
+    def project_presentation(self, pid: str) -> str:
+        """The presentation of a project (every project has one)."""
         with self._io:
             self._entry(pid)
-            items = self._read_presentations()
-            if len(items) >= MAX_PRESENTATIONS:
-                raise OpError(f"You can keep up to {MAX_PRESENTATIONS} presentations.")
-            project = self.read_project(pid)
-            prid, now = secrets.token_hex(6), time.time()
-            items[prid] = {"name": self.clean_name(name or self._index["projects"][pid]["name"]), "project": pid,
-                           "created": now, "modified": now,
-                           "items": [{"id": secrets.token_hex(4), "kind": "scene", "scene": s.id} for s in project.scenes]}
-            self._write_presentations(items)
-            return prid
+            for prid, p in self._synced_presentations().items():
+                if p.get("project") == pid:
+                    return prid
+            raise OpError("That project has no presentation.")
 
     def presentation(self, prid: str) -> dict:
         """One presentation with what its editor shows: each item's name and state, and the project's scenes."""
         with self._io:
-            p = self._presentation(self._read_presentations(), prid)
+            p = self._presentation(self._synced_presentations(), prid)
             entry = self._index["projects"].get(p.get("project"))
             scenes = []
             if entry is not None:
@@ -860,71 +973,49 @@ class Workspace:
                 if it.get("kind") == "scene":
                     items.append({**it, "name": names.get(it.get("scene")), "missing": it.get("scene") not in names})
                 else:
-                    path = self.asset_path(it.get("file", ""))
-                    items.append({**it, "name": it.get("file"), "missing": path is None,
-                                  "size": path.stat().st_size if path else 0})
+                    items.append({**it, "missing": False})
             return {"id": prid, "name": p.get("name", ""), "project": p.get("project"),
                     "project_name": entry["name"] if entry else None, "items": items, "scenes": scenes,
                     "created": p.get("created", 0), "modified": p.get("modified", 0)}
 
     def save_presentation(self, prid: str, name=None, items=None) -> None:
         with self._io:
-            data = self._read_presentations()
+            data = self._synced_presentations()
             p = self._presentation(data, prid)
             if name is not None:
                 p["name"] = self.clean_name(name)
+                p["named"] = p["name"] != self._index["projects"][p["project"]]["name"]
             if items is not None:
+                p["follows"] = False
                 if not isinstance(items, list) or len(items) > MAX_ITEMS:
                     raise OpError(f"A presentation holds up to {MAX_ITEMS} scenes and videos.")
-                # a video deleted from storage stays where it was (shown as deleted) until it is removed: it
-                # mustn't stop the rest of the presentation from being changed
-                had = {i.get("file") for i in p.get("items", []) if isinstance(i, dict) and i.get("kind") == "video"}
                 kept = []
                 for it in items:
                     if not isinstance(it, dict):
                         raise OpError("Unknown item.")
                     iid = it.get("id") if isinstance(it.get("id"), str) and ITEM_ID_RE.match(it["id"]) \
                         else secrets.token_hex(4)
-                    file = it.get("file")
+                    size = it.get("size")
                     if it.get("kind") == "scene" and isinstance(it.get("scene"), str) and len(it["scene"]) <= 40:
                         kept.append({"id": iid, "kind": "scene", "scene": it["scene"]})
-                    elif it.get("kind") == "video" and isinstance(file, str) and Path(file).suffix.lower() in VIDEO_TYPES \
-                            and (self.asset_path(file) is not None or file in had):
-                        kept.append({"id": iid, "kind": "video", "file": file})
+                    elif it.get("kind") == "video" and LOCAL_VIDEO_RE.match(str(it.get("local", ""))) \
+                            and isinstance(it.get("name"), str) and isinstance(size, int) and size >= 0:
+                        kept.append({"id": iid, "kind": "video", "local": it["local"], "name": it["name"][:120],
+                                     "size": size})
                     else:
-                        raise OpError("That video isn't in your uploads any more.")
+                        raise OpError("Unknown item.")
                 p["items"] = kept
             p["modified"] = time.time()
             self._write_presentations(data)
 
-    def delete_presentation(self, prid: str) -> None:
+    def reset_presentation(self, prid: str) -> None:
+        """Back to its project's scenes in order, following the project again (videos leave it)."""
         with self._io:
-            data = self._read_presentations()
-            self._presentation(data, prid)
-            data.pop(prid)
+            data = self._synced_presentations()
+            p = self._presentation(data, prid)
+            p.update(follows=True, named=False, modified=time.time())
             self._write_presentations(data)
-
-    # ------------------------------------------------------------------ settings of the account's own
-    @property
-    def _prefs_file(self) -> Path:
-        return self.root / "prefs.json"
-
-    def prefs(self) -> dict:
-        try:
-            data = json.loads(self._prefs_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        mode = data.get("presentation_mode") if isinstance(data, dict) else None
-        return {"presentation_mode": mode if mode in PRESENTATION_MODES else "live"}
-
-    def set_pref(self, name: str, value) -> dict:
-        prefs = self.prefs()
-        if name == "presentation_mode" and value in PRESENTATION_MODES:
-            prefs[name] = value
-        else:
-            raise OpError(f"Unknown setting {name!r}.")
-        self._prefs_file.write_text(json.dumps(prefs), encoding="utf-8")
-        return prefs
+            self._synced_presentations()
 
 
 def _size(n: int) -> str:
@@ -992,7 +1083,7 @@ class WorkspaceStore:
         self._evicted: weakref.WeakValueDictionary[str, Workspace] = weakref.WeakValueDictionary()
         self._lock = threading.RLock()
         self._creations: dict[str, Bucket] = {}
-        self._prune_due = True  # customizations' versions to look over (prune_kits): at start, then when told
+        self._prune_due = True  # libraries' versions to look over (prune_kits): at start, then when told
         self._pruned = 0.0
         self._unused: set[tuple[str, int]] = set()  # versions the last look found unneeded and unused (prune_kits)
         self._stop = threading.Event()
@@ -1111,14 +1202,14 @@ class WorkspaceStore:
             except Exception:  # noqa: BLE001 - cleanup must never take the server down
                 pass
 
-    # ------------------------------------------------------------------ customizations' old versions
+    # ------------------------------------------------------------------ libraries' old versions
     def kits_changed(self) -> None:
-        """Something may have left a customization version unused (a project deleted or opened, a newer version,
+        """Something may have left a library version unused (a project deleted or opened, a newer version,
         a project moved to it): the sweeper looks within a minute (prune_kits)."""
         self._prune_due = True
 
     def kit_versions_in_use(self) -> set[tuple[str, int]] | None:
-        """Every customization version a project names: the projects on disk with the changes made to them while
+        """Every library version a project names: the projects on disk with the changes made to them while
         closed, and the editors open now (their projects and undo steps). None when a file couldn't be read."""
         with self._lock:
             open_now = [*self._by_id.values(), *self._evicted.values()]
@@ -1145,7 +1236,7 @@ class WorkspaceStore:
         return found
 
     def prune_kits(self) -> int:
-        """Delete for good the customization versions nothing offers any more (KitStore.unneeded) that no project
+        """Delete for good the library versions nothing offers any more (KitStore.unneeded) that no project
         uses, once two looks in a row found them so: a look reads the editors and then the files one by one, so a
         project's state that moved meanwhile (its changes from a chat brought into the editor as undo steps, a chat's
         change written to its file and then to its history) can be missed by one look, never by the next. Returns

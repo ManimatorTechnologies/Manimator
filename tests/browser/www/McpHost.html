@@ -10,7 +10,8 @@
      player loads the engine cross-origin as it does in a chat:
      http://localhost:8022/McpHost.html?mcp=http://localhost:8021/mcp&scene=<name>&theme=light|dark&width=<px>
      ?result=<url of a saved tool result (JSON)> plays that instead of calling ShowAnimation (scenes with
-     customizations come from the User MCP, which needs a sign-in); ?noframes=1 plays a chat that ignores the
+     customizations come from the User MCP, which needs a sign-in); ?platform=mobile plays Claude's phone app
+     (the frame gets the whole width); ?noframes=1 plays a chat that ignores the
      resource's frameDomains (no nested frames). -->
 <style>
   body { margin: 0; padding: 24px; background: #262624; color: #c3c2b7; font: 14px system-ui, sans-serif; }
@@ -125,7 +126,7 @@ async function main() {
   const ready = new Promise((r) => (initialized = r));
   const post = (msg) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...msg }, "*");
   const context = () => ({ theme, displayMode: document.body.classList.contains("full") ? "fullscreen" : "inline",
-    availableDisplayModes: ["inline", "fullscreen"], platform: "web",
+    availableDisplayModes: ["inline", "fullscreen"], platform: q.get("platform") || "web",
     containerDimensions: document.body.classList.contains("full") ? { width: innerWidth, height: innerHeight }
       : { width: frame.clientWidth, maxHeight: 900 } });
   window.addEventListener("message", (e) => {

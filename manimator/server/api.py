@@ -8,7 +8,6 @@ won't send cross-origin without a CORS preflight this server never approves.
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import hashlib
 import io
@@ -16,7 +15,6 @@ import json
 import mimetypes
 import os
 import re
-import zipfile
 from pathlib import Path
 
 from fastapi import Body, Depends, FastAPI, Request
@@ -24,24 +22,22 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from .. import codegen
-from ..export import export_zip, imported_packages, library_files
+from ..export import export_zip, imported_packages, script
 from ..model import ops
-from ..model.project import FILE_SUFFIX, Project
+from ..model.project import Project
 from ..plan import plan_hash, project_plan, scene_plan
 from . import docs
 from .addon import Addon, Core, LayeredFiles
-from .catalog import animation_json, catalog, kit_part_json, mobject_json
+from .catalog import animation_json, catalog, mobject_json
 from .github import GitHubKits
-from .kits import SUFFIX as KIT_SUFFIX, KitStore, demo_project
+from .kits import KitStore
 from .mcp import USER_PATH, mount_mcp, site_of
 from .plans import local_plan
 from .session import OpError
 from .web import (
-    ASSET_TYPES, COOKIE, DATA_TYPES, MAX_KIT_BYTES, MAX_RENDER_BYTES, MAX_VIDEO_BYTES, THUMB_MAX, THUMB_MAX_BYTES, VIDEO_TYPES,
+    ASSET_TYPES, COOKIE, DATA_TYPES, MAX_SAVED_ITEM_BYTES, THUMB_MAX, THUMB_MAX_BYTES, VIDEO_TYPES,
     TooFast,
     WebConfig, WorkspaceStore,
 )
@@ -51,14 +47,13 @@ DEV_DIR = Path(__file__).resolve().parents[2] / "tests" / "browser" / "www"
 CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
        "script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'; object-src 'none'")
-# the code test page (tests/browser/www/code.html) loads Pyodide, which compiles WebAssembly, from its CDN
-DEV_CSP = CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval' https://cdn.jsdelivr.net")     .replace("connect-src 'self'", "connect-src 'self' https://cdn.jsdelivr.net https://pubchem.ncbi.nlm.nih.gov/rest/pug/")
+DEV_CSP = CSP  # the test pages (tests/browser/www/, /dev/): their scripts come from there
 SANDBOX_PAGE = "/static/sandbox/engine.html"
-CODE_SANDBOX_PAGE = "/static/sandbox/code.html"  # the Code view's Python runs there (web/sandbox/code.js)
 PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"  # as web/js/code/PyBridge.js loads it
-# Science data that scripts and Python library customizations may read from the user's own browser (manimchem's
-# molecules by name): nothing else is reachable from the Code view's sandbox.
+# Science data that the libraries may read from the user's own browser (manimchem's molecules by
+# name): nothing else is reachable from the sandbox.
 DATA_SOURCES = ("https://pubchem.ncbi.nlm.nih.gov/rest/pug/",)
+SAVED_ITEMS_RE = re.compile(r"^/api/saved/[0-9a-f]{12}/items$")  # a saved presentation's videos, sent one by one
 ICONS = ("/favicon.ico", "/apple-touch-icon.png")  # the site's icons (web/favicon/), also served at the top
 # browser features no page here uses, so nothing on them (or framed by them) may ask for them
 PERMISSIONS = "camera=(), microphone=(), geolocation=(), usb=(), serial=(), hid=(), midi=()"
@@ -72,17 +67,12 @@ def page_csp(csp: str, site: str) -> str:
 
 def sandbox_csp(site: str, chat: bool = False) -> str:
     """The editor sandbox's own policy (web/sandbox/engine.html): the site's engine and fonts (/static/), Pyodide (the
-    browser's Python, which runs the customizations, Python libraries) from its CDN and the science data sources
+    browser's Python, which runs the libraries) from its CDN and the science data sources
     they may read (DATA_SOURCES), nothing else: not the site's API, not other sites. Its origin is unique
     (sandboxed), so the site is named, not 'self'. Only this site frames it, except for the chat player's copy
     (`chat`): AI chats show the player from origins of their own, so any page may frame that one (it has no cookies,
     storage or API to give away)."""
     return _python_csp(site, "*" if chat else site)
-
-
-def code_sandbox_csp(site: str) -> str:
-    """The Code view sandbox's policy (web/sandbox/code.html): as the editor sandbox's, framed by this site only."""
-    return _python_csp(site, site)
 
 
 def _python_csp(site: str, ancestors: str) -> str:
@@ -96,7 +86,7 @@ def _python_csp(site: str, ancestors: str) -> str:
 # Posted to by other sites' servers (AI chats): no X-Manimator. They read their own bodies, up to a limit, so they may
 # come chunked. An add-on may add paths of its own.
 SELF_LIMITED = frozenset({"/mcp", "/mcp/user"})
-KITS_WEBHOOK = "/api/kits/github"  # GitHub says the gallery's repository changed (server/github.py)
+KITS_WEBHOOK = "/api/kits/github"  # GitHub says the libraries' repository changed (server/github.py)
 EXTERNAL_POSTS = SELF_LIMITED | {KITS_WEBHOOK}
 
 
@@ -145,9 +135,9 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
     frames for AI chats that ask to see their animation; without one they don't get previews. `addon` brings
     accounts and plans (server/addon.py); `http` is the client it reaches other services with (tests pass one that
     never leaves the machine)."""
-    kits = KitStore(web.data_dir / "kits")  # customizations: custom objects and animations (server/kits.py)
+    kits = KitStore(web.data_dir / "kits")  # libraries: more objects and animations, for everyone (server/kits.py)
     store = WorkspaceStore(web, kits=kits)
-    # the gallery's customizations, from a GitHub repository's Libraries/ folders (server/github.py)
+    # the libraries, from a GitHub repository's Libraries/ folders (server/github.py)
     repo = GitHubKits(kits, web.kits_repo, web.kits_branch, web.kits_secret, http=http,
                       changed=store.kits_changed) if web.kits_repo else None
     accounts = addon is not None  # people can sign in; without accounts every visitor may use everything
@@ -171,6 +161,7 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.state.kits_repo = repo  # tests make it look at its repository now
+    app.state.kits = kits  # tests add libraries to it
 
     # ------------------------------------------------------------------ who is asking
     def current(request: Request):
@@ -200,8 +191,8 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         st["id"] = ws.current_id  # the browser engine sends the project's card picture under it
         with ws.session.lock:
             used = ops.kit_types_in(ws.session.project)
-        if used:  # the custom types in the project, for the editor's forms (unavailable ones too)
-            st["kits"] = with_mine(kit_specs_json(used), ws)
+        if used:  # the library types in the project, for the editor's forms (unavailable ones too)
+            st["kits"] = kit_specs_json(used)
         return st
 
     # ------------------------------------------------------------------ protection
@@ -217,12 +208,12 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
                 and path not in external_posts:
             return PlainTextResponse("Forbidden", status_code=403)
         if request.method in ("POST", "PUT", "PATCH"):
-            # uploads read their bodies themselves, to their own limits (videos and renders are streamed to disk)
-            # (/api/upload: each kind of file has its own; data files may fill the plan's storage)
-            limit = None if path == "/api/upload" else MAX_RENDER_BYTES + 4096 if path == "/api/renders" \
-                else MAX_KIT_BYTES + 4096 if path == "/api/kits" or re.fullmatch(r"/api/kits/[0-9a-f]{12}/versions", path) \
+            # uploads read their bodies themselves, to their own limits (a saved presentation's videos are streamed
+            # to disk) (/api/upload: each kind of file has its own)
+            streamed = path == "/api/upload" or SAVED_ITEMS_RE.match(path)
+            limit = None if path == "/api/upload" else MAX_SAVED_ITEM_BYTES + 4096 if streamed \
                 else web.max_project_bytes + 4096
-            if request.headers.get("transfer-encoding") and path not in ("/api/upload", "/api/renders") \
+            if request.headers.get("transfer-encoding") and not streamed \
                     and path not in self_limited:
                 return PlainTextResponse("Length required", status_code=411)
             try:
@@ -234,15 +225,12 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         response = await call_next(request)
         # files named by their content keep the long cache their endpoint gives them (videos are fetched in parts: 206)
         if response.status_code not in (200, 206, 304) \
-                or not path.startswith(("/api/thumb/", "/api/assets/", "/api/renders/", "/api/libraries/")):
+                or not path.startswith(("/api/thumb/", "/api/assets/", "/api/saved/", "/api/libraries/")):
             response.headers["Cache-Control"] = "no-cache" if path.startswith("/static/") or path in ICONS else "no-store"
-        sandbox = path == SANDBOX_PAGE  # customizations' code runs there (web/sandbox/): framed by this site only,
+        sandbox = path == SANDBOX_PAGE  # the libraries' code runs there (web/sandbox/): framed by this site only,
         chat = sandbox and request.query_params.get("embed") == "chat"  # or by the player in an AI chat (mcp.py)
-        code_sandbox = path == CODE_SANDBOX_PAGE
         if sandbox:
             response.headers["Content-Security-Policy"] = sandbox_csp(site_of(request, web.site_url), chat)
-        elif code_sandbox:
-            response.headers["Content-Security-Policy"] = code_sandbox_csp(site_of(request, web.site_url))
         elif "content-security-policy" not in response.headers:  # an uploaded SVG brings a stricter one
             dev = path.startswith("/dev/") and os.environ.get("MANIMATOR_DEV_PAGES") == "1"
             response.headers["Content-Security-Policy"] = DEV_CSP if dev else page_csp(csp, site_of(request, web.site_url))
@@ -251,7 +239,7 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         if chat:  # framed inside a chat's frame, wherever that is; it holds nothing but what its parent sends it
             response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
         else:
-            response.headers["X-Frame-Options"] = "SAMEORIGIN" if sandbox or code_sandbox else "DENY"
+            response.headers["X-Frame-Options"] = "SAMEORIGIN" if sandbox else "DENY"
         if path.startswith("/static/"):  # the chat's player (server/mcp.py) loads the engine and fonts from here
             response.headers.update({"Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin"})
         if web.https:
@@ -279,9 +267,13 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         query = request.url.query
         return RedirectResponse("/app" + (f"?{query}" if query else ""), status_code=302)
 
-    @app.get("/manimkit")  # the guide to writing customizations (server/kits.py) is a docs page now
+    @app.get("/manimkit")  # the guide to writing libraries (server/kits.py) is a docs page now
     def manimkit_page():
-        return RedirectResponse("/docs/customizations#writing", status_code=301)
+        return RedirectResponse("/docs/libraries#writing", status_code=301)
+
+    @app.get("/docs/customizations")  # the page's name until libraries became everyone's (2026-11-28)
+    def old_libraries_page():
+        return RedirectResponse("/docs/libraries", status_code=301)
 
     @app.get("/docs/search.json")
     def docs_search():
@@ -330,10 +322,6 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         app.mount("/dev", StaticFiles(directory=DEV_DIR, html=True), name="dev")
 
     # ------------------------------------------------------------------ accounts
-    def need_accounts():
-        if not accounts:
-            raise Refused("Accounts aren't switched on for this server.", 404)
-
     @app.get("/api/account")
     def account(ws=Depends(current)):
         """Who is signed in and what their plan allows (without accounts: the server's own limits)."""
@@ -390,42 +378,6 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         ws.save_soon()
         return {"state": state(ws)}
 
-    @app.get("/api/code")
-    def code(ws=Depends(current)):
-        with ws.session.lock, codegen.asset_root("assets"):
-            return PlainTextResponse(codegen.project_source(ws.session.project, "scene.py"))
-
-    def script_kits(ws, text: str) -> dict:
-        """For the Code view's sandbox (web/sandbox/code.js): the customizations (Python libraries) the script imports
-        by name, whose files it fetches (/api/libraries/...), and those that are someone else's (the code download
-        warns about their code first)."""
-        libraries = script_libraries(ws, text)
-        return {"libraries": [{k: lib[k] for k in ("id", "version", "package", "requires")} for lib in libraries],
-                "others": [f"{lib['name']} by {lib['author'] or 'someone'}" for lib in libraries if not lib["mine"]]}
-
-    def script_libraries(ws, text: str) -> list[dict]:
-        """The Python libraries (KitStore.libraries) a script imports by name (export.imported_packages)."""
-        if kits_allowed(ws):
-            return []
-        mine = kits.libraries(ws.owner_key)
-        return [mine[name] for name in imported_packages(text) if name in mine]
-
-    @app.get("/api/code/kits")
-    def code_kits_saved(ws=Depends(current)):
-        """The customizations the project's script, as saved, imports (`from manimchem import *`), as script_kits gives
-        them."""
-        with ws.session.lock:
-            text = (ws.session.project.code or {}).get("text", "")
-        return script_kits(ws, text)
-
-    @app.post("/api/code/kits")
-    def code_kits_typed(body: dict = Body(...), ws=Depends(current)):
-        """The same for the script as the Code view has it now ({"code": text}: its last keys may not be saved yet)."""
-        text = body.get("code")
-        if not isinstance(text, str):
-            raise Refused("Send the code as text.")
-        return script_kits(ws, text)
-
     # ------------------------------------------------------------------ projects
     @app.get("/api/projects")
     def projects(ws=Depends(current)):
@@ -479,58 +431,32 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
     def delete_project(body: dict = Body(...), ws=Depends(current)):
         throttle(ws, "op")
         ws.delete(body.get("id"))
-        store.kits_changed()  # a customization version only it used goes too
+        store.kits_changed()  # a library version only it used goes too
         return {"state": state(ws)}
 
     # ------------------------------------------------------------------ files
-    @app.get("/api/file/download")
-    def download_project(ws=Depends(current)):
-        with ws.session.lock:
-            text = json.dumps(ws.session.project.to_dict(), indent=2)
-            ws.session.mark_downloaded()
-        stem = re.sub(r"[^A-Za-z0-9 _-]", "", ws.project_name).strip()[:60] or "project"
-        return Response(text, media_type="application/json",
-                        headers={"Content-Disposition": f'attachment; filename="{stem}{FILE_SUFFIX}"'})
-
-    @app.get("/api/file/export.py")
-    def download_python(ws=Depends(current)):
-        with ws.session.lock, codegen.asset_root("assets"):
-            source = codegen.project_source(ws.session.project, "scene.py")
-        return Response(source, media_type="text/x-python",
-                        headers={"Content-Disposition": 'attachment; filename="scene.py"'})
+    def code_libraries(project: Project) -> list[dict]:
+        """The libraries (KitStore.libraries) a project's Code view script imports by name (export.imported_packages):
+        they go in its Python download with it."""
+        code = script(project)
+        if code is None:
+            return []
+        known = kits.libraries()
+        found = [known[name] for name in imported_packages(code["text"]) if name in known]
+        return [{**lib, "label": m["version"], "license": m["license"]} if (m := kits.library_manifest(
+            lib["id"], lib["version"])) else lib for lib in found]  # credited in the ReadMe as the editor's are
 
     @app.get("/api/file/export.zip")
-    def download_python_zip(ws=Depends(current)):
-        """The project as a folder that renders with Manim CE: scene.py with the pictures and fonts it uses."""
+    def download_project(ws=Depends(current)):
+        """The project as a folder that renders with Manim CE (export.py): Scenes.py with the pictures, fonts and
+        libraries it uses, and a script from the Code view, if the project has one, with what it needs."""
         throttle(ws, "plan")
         with ws.session.lock:
             project = Project.from_dict(ws.session.project.to_dict())
-        name, data = export_zip(project, ws.project_name, ws.asset_path, kits.library_files)
+            ws.session.mark_downloaded()
+        name, data = export_zip(project, ws.project_name, ws.asset_path, kits.library_files, code_libraries(project))
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
-
-    @app.get("/api/file/code.zip")
-    def download_code_zip(ws=Depends(current)):
-        """The Code view's script (scene.py) with its data files, under the names the script opens them by, and the
-        customizations it imports, each in its package folder (the versions the Code view runs)."""
-        throttle(ws, "plan")
-        with ws.session.lock:
-            code = ws.session.project.code or {"text": "", "files": []}
-            text, files = code["text"], list(code["files"])
-        modules = library_files([(lib["requires"], kits.library_files(lib["id"], lib["version"]))
-                                  for lib in script_libraries(ws, text)])
-        tmp = ws.tmp_file()
-        with zipfile.ZipFile(tmp, "w") as z:
-            z.writestr("scene.py", text, compress_type=zipfile.ZIP_DEFLATED)
-            for f in files:
-                path = ws.asset_path(f["asset"])
-                if path is not None:
-                    z.write(path, Path(f["name"]).name, compress_type=zipfile.ZIP_DEFLATED)
-            for name, module in modules:
-                z.writestr(name, module, compress_type=zipfile.ZIP_DEFLATED)
-        stem = re.sub(r"[^A-Za-z0-9 _-]", "", ws.project_name).strip()[:60] or "project"
-        return FileResponse(tmp, media_type="application/zip", filename=f"{stem}.zip",
-                            background=BackgroundTask(tmp.unlink, missing_ok=True))
 
     @app.get("/api/assets")
     def list_assets(ws=Depends(current)):
@@ -575,28 +501,15 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         return tmp, digest.hexdigest()
 
     def need_account(ws) -> None:
-        """Presentations and videos belong to accounts (on your own computer, without accounts, to everyone)."""
+        """Presentations belong to accounts (on your own computer, without accounts, to everyone)."""
         if accounts and not ws.user:
             raise Refused("Sign in to make presentations.", 401)
 
     @app.post("/api/upload")
     async def upload(request: Request, name: str = "", ws=Depends(current)):
         throttle(ws, "upload")
-        if Path(name).suffix.lower() in VIDEO_TYPES:  # big: streamed to disk, for presentations
-            need_account(ws)
-            tmp, digest = await stream_to_file(request, ws, MAX_VIDEO_BYTES, "video")
-            try:
-                stored = await run_in_threadpool(ws.add_video, name, tmp, digest)
-            finally:
-                tmp.unlink(missing_ok=True)
-            return {"name": stored, "files": ws.asset_names()}
-        if Path(name).suffix.lower() in DATA_TYPES:  # the Code view's data: as large as the storage has room for
-            tmp, digest = await stream_to_file(request, ws, ws.plan.asset_quota, "file")
-            try:
-                stored = await run_in_threadpool(ws.add_data, name, tmp, digest)
-            finally:
-                tmp.unlink(missing_ok=True)
-            return {"name": stored, "files": ws.asset_names()}
+        if Path(name).suffix.lower() in VIDEO_TYPES:
+            raise OpError("Videos stay in your browser: add them to a presentation.")
         data = bytearray()
         async for chunk in request.stream():
             data += chunk
@@ -607,35 +520,22 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         stored = await run_in_threadpool(ws.add_asset, name, bytes(data))
         return {"name": stored, "files": ws.asset_names()}
 
-    # ------------------------------------------------------------------ storage (uploads and stored renders)
+    # ------------------------------------------------------------------ storage (uploaded pictures and saved copies)
     @app.get("/api/storage")
     def storage(ws=Depends(current)):
+        """What the account's storage holds (the Account page), after deleting the uploads no project uses."""
+        ws.drop_unused_assets()
         return ws.storage()
 
     @app.post("/api/storage/delete")
     def delete_stored(body: dict = Body(...), ws=Depends(current)):
-        """Delete an uploaded file or a stored render; {"renders": true}: every stored render."""
+        """Delete an uploaded file, or {"saved": id}: a saved copy of a presentation."""
         throttle(ws, "op")
-        if body.get("renders") is True:
-            ws.delete_renders()
-        elif ws.render_path(str(body.get("name") or "")):
-            ws.delete_renders(str(body["name"]))
+        if body.get("saved"):
+            ws.delete_saved(str(body["saved"]))
         else:
             ws.delete_asset(str(body.get("name") or ""))
         return ws.storage()
-
-    # ------------------------------------------------------------------ settings of the account's own
-    @app.get("/api/prefs")
-    def get_prefs(ws=Depends(current)):
-        return ws.prefs()
-
-    @app.post("/api/prefs")
-    def set_prefs(body: dict = Body(...), ws=Depends(current)):
-        throttle(ws, "op")
-        prefs = ws.prefs()
-        for name, value in body.items():
-            prefs = ws.set_pref(str(name), value)
-        return prefs
 
     # ------------------------------------------------------------------ presentations
     @app.get("/api/presentations")
@@ -643,12 +543,10 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         need_account(ws)
         return {"presentations": ws.list_presentations()}
 
-    @app.post("/api/presentations/new")
-    def new_presentation(body: dict = Body(...), ws=Depends(current)):
+    @app.get("/api/projects/{pid}/presentation")
+    def project_presentation(pid: str, ws=Depends(current)):
         need_account(ws)
-        throttle(ws, "op")
-        prid = ws.create_presentation(body.get("name"), str(body.get("project") or ""))
-        return ws.presentation(prid)
+        return ws.presentation(ws.project_presentation(pid))
 
     @app.get("/api/presentations/{prid}")
     def get_presentation(prid: str, ws=Depends(current)):
@@ -662,17 +560,17 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         ws.save_presentation(prid, body.get("name"), body.get("items"))
         return ws.presentation(prid)
 
-    @app.post("/api/presentations/{prid}/delete")
-    def delete_presentation(prid: str, ws=Depends(current)):
+    @app.post("/api/presentations/{prid}/reset")
+    def reset_presentation(prid: str, ws=Depends(current)):
         need_account(ws)
         throttle(ws, "op")
-        ws.delete_presentation(prid)
-        return {"presentations": ws.list_presentations()}
+        ws.reset_presentation(prid)
+        return ws.presentation(prid)
 
     @app.get("/api/presentations/{prid}/play")
     def play_presentation(prid: str, ws=Depends(current)):
-        """Everything the presenter needs, in order: each scene's plan (and its stored render, if one is current),
-        each video's address. Items whose scene or video is gone are marked missing."""
+        """Everything the presenter needs, in order: each scene's plan and hash (it renders them in the browser and
+        keeps them there by hash), each video's id in the browser that keeps it. Scenes that are gone are missing."""
         need_account(ws)
         throttle(ws, "plan")
         p = ws.presentation(prid)
@@ -686,232 +584,91 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
                 scene = project.scene(it["scene"])
                 plan = scene_plan(scene, project)
                 digest = plan_hash(plan, quality)
-                render = ws.find_render(p["project"], scene.id, digest)
                 items.append({"id": it["id"], "kind": "scene", "name": scene.name, "scene": scene.id, "plan": plan,
-                              "hash": digest, "render": f"/api/renders/{render}" if render else None})
+                              "hash": digest})
             else:
-                items.append({"id": it["id"], "kind": "video", "name": it["file"],
-                              "url": f"/api/assets/{it['file']}"})
-        return {"id": prid, "name": p["name"], "project": p["project"], "mode": ws.prefs()["presentation_mode"],
-                "quality": quality, "items": items}
+                items.append({"id": it["id"], "kind": "video", "name": it["name"], "local": it["local"],
+                              "size": it["size"]})
+        return {"id": prid, "name": p["name"], "project": p["project"], "quality": quality, "items": items}
 
-    # ------------------------------------------------------------------ customizations (server/kits.py)
-    def kit_owner_name(ws) -> str:
-        if not ws.user:
-            return ""
-        return ws.user.get("name") or ws.user.get("email", "").split("@")[0]
+    # ------------------------------------------------------------------ saved copies of presentations
+    # Saving: POST /api/saved {"from": presentation} -> {"id"}; then each item in order, its video as the body of
+    # POST /api/saved/{id}/items?kind=scene|video&name=…&ext=mp4|webm|mov|m4v; then POST /api/saved/{id}/done.
+    @app.post("/api/saved")
+    def start_saved(body: dict = Body(...), ws=Depends(current)):
+        need_account(ws)
+        throttle(ws, "op")
+        return {"id": ws.start_saved(str(body.get("from") or ""))}
 
-    def kits_allowed(ws) -> str:
-        """Why this visitor can't make customizations ("" if they can)."""
-        if accounts and not ws.user:
-            return "Sign in to make customizations."
-        if ws.plan.kits <= 0:
-            return "Custom objects and animations aren't part of this plan."
-        return ""
-
-    async def read_kit_body(request: Request) -> bytes:
-        data = bytearray()
-        async for chunk in request.stream():
-            data += chunk
-            if len(data) > MAX_KIT_BYTES:
-                raise Refused(f"A {KIT_SUFFIX} file can be up to {MAX_KIT_BYTES // 2**20} MB.", 413)
-        return bytes(data)
-
-    def is_admin(ws) -> bool:
-        """The site's owner, who looks after the gallery: reports, and taking a customization down (MANIMATOR_ADMINS)."""
-        return bool(accounts and ws.user and ws.user.get("email", "").lower() in web.admins)
-
-    def public_view(kit: dict, ws, shown: int = 0) -> dict:
-        """A package as the visitor sees it, as of version `shown` (default: the newest they may see). Someone other
-        than its author sees only gallery versions, and no notes about them."""
-        theirs = kit["owner"] == ws.owner_key or is_admin(ws)
-        out = kits.summary(kit, ws.owner_key, shown or (0 if theirs else kits.latest_public(kit["id"])))
-        if not theirs:
-            out["versions"] = [{**v, "reason": ""} for v in out["versions"] if v["status"] == "public"]
-        out["in_library"] = kits.in_library(ws.owner_key, kit["id"])
-        return out
-
-    def kits_listing(ws) -> dict:
-        mine = [kits.summary(k, ws.owner_key) for k in kits.owned(ws.owner_key)]
-        library = [public_view(k, ws) for k in kits.library(ws.owner_key) if k["owner"] != ws.owner_key]
-        return {"kits": mine, "library": library, "limit": ws.plan.kits, "why": kits_allowed(ws),
-                "admin": is_admin(ws), "public": accounts,
-                # how to share one in the gallery: a pull request to its repository
-                "share": f"https://github.com/{web.kits_repo}/blob/{web.kits_branch}/CONTRIBUTING.md"
-                if accounts and web.kits_repo else ""}
-
-    def with_mine(specs: dict, ws) -> dict:
-        """Marks each custom spec as the visitor's own or someone else's (the Python download warns about those)."""
-        for entry in specs["mobjects"] + specs["animations"]:
-            if entry.get("kit"):
-                kit = kits.kit(entry["kit"]["id"])
-                entry["kit"] = {**entry["kit"], "mine": bool(kit and kit["owner"] == ws.owner_key)}
-        return specs
-
-    @app.get("/api/kits")
-    def list_kits(ws=Depends(current)):
-        """The visitor's customizations (and whether they may make more)."""
-        return kits_listing(ws)
-
-    @app.post("/api/kits")
-    async def upload_kit(request: Request, ws=Depends(current)):
-        """A new customization from a .manimkit file."""
+    @app.post("/api/saved/{sid}/items")
+    async def add_saved_item(request: Request, sid: str, kind: str = "", name: str = "", ext: str = "mp4",
+                             ws=Depends(current)):
+        need_account(ws)
         throttle(ws, "upload")
-        why = kits_allowed(ws)
-        if why:
-            raise Refused(why, 401 if "Sign in" in why else 403)
-        data = await read_kit_body(request)
-        kit = await run_in_threadpool(kits.add, ws.owner_key, kit_owner_name(ws), data, ws.plan.kits, None,
-                                      bool(addon and addon.upgradable(ws)))
-        return {"kit": kits.summary(kit, ws.owner_key), **kits_listing(ws)}
+        tmp, _digest = await stream_to_file(request, ws, MAX_SAVED_ITEM_BYTES, "video")
+        try:
+            await run_in_threadpool(ws.add_saved_item, sid, kind, name, ext, tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return {"ok": True}
 
-    @app.post("/api/kits/{kid}/versions")
-    async def upload_kit_version(kid: str, request: Request, ws=Depends(current)):
-        """A new version of one of the visitor's customizations (projects keep the version they use)."""
-        throttle(ws, "upload")
-        why = kits_allowed(ws)
-        if why:
-            raise Refused(why, 401 if "Sign in" in why else 403)
-        data = await read_kit_body(request)
-        kit = await run_in_threadpool(kits.add, ws.owner_key, kit_owner_name(ws), data, ws.plan.kits, kid)
-        store.kits_changed()  # older versions no project uses go
-        return {"kit": kits.summary(kit, ws.owner_key), **kits_listing(ws)}
+    @app.post("/api/saved/{sid}/done")
+    def finish_saved(sid: str, ws=Depends(current)):
+        need_account(ws)
+        ws.finish_saved(sid)
+        return {"ok": True}
 
-    def visible_kit(ws, kid: str) -> dict:
-        """A package the visitor may look at: their own, one in the gallery, or (for the site's owner) any."""
-        kit = kits.kit(kid)
-        if kit is None or not (kit["owner"] == ws.owner_key or is_admin(ws) or kits.latest_public(kid)):
-            raise Refused("That customization doesn't exist.", 404)
-        return kit
+    @app.post("/api/saved/{sid}")
+    def rename_saved(sid: str, body: dict = Body(...), ws=Depends(current)):
+        need_account(ws)
+        throttle(ws, "op")
+        ws.rename_saved(sid, body.get("name"))
+        return {"ok": True}
 
-    def shown_version(ws, kit: dict, asked: int = 0) -> int:
-        """Which version the visitor sees: the newest (or `asked`) for its author and the site's owner, else the
-        gallery's newest."""
-        if kit["owner"] == ws.owner_key or is_admin(ws):
-            return asked if asked and kits.readable(ws.owner_key, kit["id"], asked, True) else kits.latest_any(kit["id"])
-        return kits.latest_public(kit["id"])
+    @app.post("/api/saved/{sid}/delete")
+    def delete_saved(sid: str, ws=Depends(current)):
+        need_account(ws)
+        throttle(ws, "op")
+        ws.delete_saved(sid)
+        return {"ok": True}
 
+    @app.get("/api/saved/{sid}/play")
+    def play_saved(sid: str, ws=Depends(current)):
+        """A saved copy for the presenter: every item a video on the server, ready at once."""
+        need_account(ws)
+        c = ws.saved_copy(sid)
+        return {"id": sid, "name": c["name"], "saved": True,
+                "items": [{"id": str(i), "kind": "video", "name": it["name"], "url": f"/api/saved/{sid}/{it['file']}"}
+                          for i, it in enumerate(c["items"])]}
+
+    @app.get("/api/saved/{sid}/{file}")
+    def saved_file(sid: str, file: str, ws=Depends(current)):
+        path = ws.saved_path(sid, file)
+        if path is None:
+            return Response(status_code=404)
+        return FileResponse(path, media_type=VIDEO_TYPES[path.suffix.lower()],
+                            headers={"Cache-Control": "private, max-age=31536000, immutable"})
+
+    # ------------------------------------------------------------------ libraries (server/kits.py)
     @app.get("/api/kits/specs")
-    def kit_specs(ws=Depends(current)):
-        """The custom objects and animations the visitor can add, for the editor's palette and animation window."""
-        if kits_allowed(ws):
-            return {"mobjects": [], "animations": []}
-        return with_mine(kit_specs_json([s.key for s in kits.usable(ws.owner_key)]), ws)
-
-    @app.get("/api/kits/{kid}")
-    def get_kit(kid: str, version: int = 0, ws=Depends(current)):
-        kit = visible_kit(ws, kid)
-        shown = shown_version(ws, kit, version)
-        out = public_view(kit, ws, shown)
-        readme = kits.file(kid, shown, "README.md") if shown else None
-        parts = kits.specs(kid, shown) if shown else []
-        manifest = kits.library_manifest(kid, shown) or {}
-        out.update(readme=readme.read_text(encoding="utf-8") if readme else "", shown_version=shown,
-                   can_add=not kits_allowed(ws) and not out["mine"] and bool(kits.latest_public(kid)),
-                   parts=[kit_part_json(s) for s in parts], license=manifest.get("license", ""))
-        if is_admin(ws):
-            out["review"] = kits.review(kid)
-        return out
-
-    @app.get("/api/kits/{kid}/demo")
-    def kit_demo(kid: str, version: int = 0, anim: str = "", still: bool = False, ws=Depends(current)):
-        """A small scene showing a version of the customization (the one the visitor sees), for its preview: its first
-        object, or (`anim`: its class) one of its animations playing on its object. `still`: the object just standing
-        there, for its card's picture."""
-        kit = visible_kit(ws, kid)
-        shown = shown_version(ws, kit, version)
-        spec = kits.spec(kid, shown) if shown else None
-        if spec is None or spec.blocked:
-            raise Refused("That customization has no version to show.", 404)
-        key = spec.key
-        if anim:
-            key = next((s.key for s in kits.specs(kid, shown) if s.kit["class"] == anim and s.kit["kind"] == "animation"),
-                       "")
-            if not key:
-                raise Refused("That version has no such animation.", 404)
-        project = demo_project(key, still=still and not anim)
-        return {"plan": scene_plan(project.scenes[0], project)}
-
-    @app.post("/api/kits/{kid}/delete")
-    def delete_kit(kid: str, ws=Depends(current)):
-        """Takes a customization off the lists; projects that use it keep working."""
-        throttle(ws, "op")
-        kits.unlist(ws.owner_key, kid)
-        store.kits_changed()
-        return kits_listing(ws)
-
-    @app.post("/api/kits/{kid}/describe")
-    def describe_kit(kid: str, body: dict = Body(...), ws=Depends(current)):
-        """The author changes a customization's description."""
-        throttle(ws, "op")
-        kits.describe(ws.owner_key, kid, body.get("description"))
-        return kits_listing(ws)
+    def kit_specs(_ws=Depends(current)):
+        """The libraries' objects and animations, for the editor's palette and animation window: the same for
+        everyone."""
+        return kit_specs_json([s.key for s in kits.usable()])
 
     @app.get("/api/libraries/{kid}/{version}")
-    def library_package(kid: str, version: int, ws=Depends(current)):
-        """A customization version's package folder, {"package", "requires", "files": {path: text}}, for the sandboxes
-        that write it into the browser's Python (web/sandbox/: the editor's and the Code view's). Versions never
-        change."""
-        ok = kits.readable(ws.owner_key, kid, version, admin=is_admin(ws))
-        manifest = kits.library_manifest(kid, version) if ok else None
+    def library_package(kid: str, version: int, _ws=Depends(current)):
+        """A library version's package folder, {"package", "requires", "files": {path: text}}, for the sandbox that
+        writes it into the browser's Python (web/sandbox/). Versions never change."""
+        manifest = kits.library_manifest(kid, version) if kits.readable(kid, version) else None
         if manifest is None:
             raise Refused("That library doesn't exist.", 404)
         return JSONResponse({**manifest["library"], "files": kits.library_files(kid, version)},
                             headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
-    @app.get("/api/kits-gallery")
-    def kit_gallery(q: str = "", ws=Depends(current)):
-        """The gallery's customizations (from its repository, server/github.py), which anyone can look at (adding
-        them takes an account). The site's owner also sees each one's reports; reported ones come first."""
-        if not accounts:
-            return {"kits": [], "can_add": False, "why": ""}
-        admin = is_admin(ws)
-        found = kits.gallery(q)
-        reviews = {k["id"]: kits.review(k["id"]) for k in found} if admin else {}
-        if admin:  # what waits for the owner first (the sort is stable: the gallery's order stays within each)
-            found.sort(key=lambda k: not reviews[k["id"]]["reports"])
-        listed = [public_view(k, ws) | ({"review": reviews[k["id"]]} if admin else {}) for k in found[:200]]
-        return {"kits": listed, "can_add": not kits_allowed(ws), "why": kits_allowed(ws)}
-
-    @app.post("/api/kits/{kid}/library")
-    def kit_library(kid: str, body: dict = Body(...), ws=Depends(current)):
-        """Add a gallery customization to the visitor's library (or remove it): it joins the editor's Custom groups."""
-        need_accounts()
-        throttle(ws, "op")
-        add = bool(body.get("add", True))
-        if add and kits_allowed(ws):
-            raise Refused(kits_allowed(ws), 401 if "Sign in" in kits_allowed(ws) else 403)
-        kits.set_library(ws.owner_key, kid, add)
-        return kits_listing(ws)
-
-    @app.post("/api/kits/{kid}/report")
-    def report_kit(kid: str, body: dict = Body(...), ws=Depends(current)):
-        """Tell the site's owner something is wrong with a public customization."""
-        need_accounts()
-        if not ws.user:
-            raise Refused("Sign in to report a customization.", 401)
-        throttle(ws, "upload")
-        kits.report(ws.owner_key, kid, str(body.get("reason") or ""))
-        return {"ok": True}
-
-    def need_admin(ws) -> None:
-        need_accounts()
-        if not is_admin(ws):
-            raise Refused("Only the site's owner looks after the gallery.", 403)
-
-    def review_queue() -> dict:
-        return {"reports": kits.reports(), "repo": repo.state | {"repo": repo.repo} if repo else None}
-
-    @app.get("/api/admin/kits")
-    def kit_review(ws=Depends(current)):
-        """What waits for the site's owner: reports about gallery customizations, and how the last look at the
-        gallery's repository went (folders it left out, and why)."""
-        need_admin(ws)
-        return review_queue()
-
     @app.post(KITS_WEBHOOK)
     async def kits_webhook(request: Request):
-        """GitHub's webhook for the gallery's repository, signed with MANIMATOR_KITS_SECRET: when its branch moves,
+        """GitHub's webhook for the libraries' repository, signed with MANIMATOR_KITS_SECRET: when its branch moves,
         the site reads it again (server/github.py)."""
         if repo is None or not repo.secret:
             raise Refused("Not found.", 404)
@@ -926,48 +683,6 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
             if ref == f"refs/heads/{repo.branch}":
                 repo.poke()
         return {"ok": True}
-
-    @app.post("/api/admin/kits/{kid}/take_down")
-    def kit_take_down(kid: str, body: dict = Body(...), ws=Depends(current)):
-        """Stop a customization everywhere (its code no longer runs; projects show its objects as unavailable)."""
-        need_admin(ws)
-        kits.take_down(kid, str(body.get("reason") or ""))
-        return review_queue()
-
-    @app.post("/api/admin/kits/{kid}/dismiss")
-    def kit_dismiss(kid: str, ws=Depends(current)):
-        """The reports about a customization were looked at and nothing needs doing."""
-        need_admin(ws)
-        kits.dismiss_reports(kid)
-        return review_queue()
-
-    @app.post("/api/renders")
-    async def keep_render(request: Request, project: str = "", scene: str = "", hash: str = "", ext: str = "mp4",  # noqa: A002
-                          ws=Depends(current)):
-        """A scene rendered in the browser, kept for presentations ("Stored"). Only for the scene as it is now."""
-        need_account(ws)
-        throttle(ws, "upload")
-        current_project = ws.read_project(project)
-        sc = current_project.scene(scene)
-        if sc is None:
-            raise Refused("That scene doesn't exist any more.", 404)
-        if plan_hash(scene_plan(sc, current_project), current_project.settings.quality) != hash:
-            raise Refused("That scene changed while it was rendering. Start the presentation again.", 409)
-        replaces = ws.replaced_render_bytes(project, sc.id)  # a new render of the scene takes the old one's place
-        tmp, _digest = await stream_to_file(request, ws, MAX_RENDER_BYTES, "video", replaces)
-        try:
-            name = await run_in_threadpool(ws.keep_render, project, sc.id, hash, ext, tmp)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return {"url": f"/api/renders/{name}"}
-
-    @app.get("/api/renders/{name}")
-    def get_render(name: str, ws=Depends(current)):
-        path = ws.render_path(name)
-        if path is None:
-            return Response(status_code=404)
-        kind = "video/webm" if path.suffix == ".webm" else "video/mp4"
-        return FileResponse(path, media_type=kind, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
     # HEAD asks for what GET would answer, without the body (link checkers and some crawlers): FastAPI routes only take
     # the methods they name, and the server (uvicorn) leaves the body out

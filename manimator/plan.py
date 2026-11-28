@@ -130,7 +130,7 @@ def scene_plan(scene: Scene, project: Project) -> dict:
 
 
 def scene_kits(scene: Scene) -> list[dict]:
-    """The customizations (Python libraries, server/kits.py) the browser engine needs for this scene: each available
+    """The libraries (Python packages, server/kits.py) the browser engine needs for this scene: each available
     custom type it uses, with its class, whether it is an object or an animation, and the library version whose
     package makes it (GET /api/libraries/<library>/<version>)."""
     return _kit_entries(kit_types_in(Project(scenes=[scene])))

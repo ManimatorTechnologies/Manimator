@@ -49,7 +49,7 @@ from .web import Bucket, TooFast
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 APP_MIME = "text/html;profile=mcp-app"
 MAX_BODY = 1024 * 1024
-MAX_KIT_CODE = 4 * 1024 * 1024  # customizations' packages sent with one clip (server/kits.py)
+MAX_KIT_CODE = 4 * 1024 * 1024  # libraries' packages sent with one clip (server/kits.py)
 PLAYER_FILE = Path(__file__).resolve().parent.parent / "web" / "mcp" / "player.html"
 VERSION = "1.0.0"
 
@@ -193,10 +193,9 @@ def _project_schema() -> dict:
 
 
 def _usable(ws) -> list:
-    """The customizations (server/kits.py specs) this account may add now, as the editor's palette lists them."""
-    if ws.kits is None or ws.plan.kits <= 0:
-        return []
-    return ws.kits.usable(ws.owner_key)
+    """The libraries' objects and animations (server/kits.py specs) anyone may add now, as the editor's palette lists
+    them."""
+    return [] if ws.kits is None else ws.kits.usable()
 
 
 class McpServer:
@@ -361,7 +360,7 @@ class McpServer:
     def read_resource(self, uri: str, site: str) -> dict:
         if not re.fullmatch(r"ui://manimator/player(-[0-9a-f]{1,64})?\.html", uri or ""):
             raise _RpcError(-32002, f"Resource not found: {uri}")
-        # frameDomains: scenes with customizations play in the site's sandbox page, framed inside the player
+        # frameDomains: scenes with libraries play in the site's sandbox page, framed inside the player
         meta = {"ui": {"csp": {"resourceDomains": [site], "connectDomains": [site], "frameDomains": [site]},
                        "prefersBorder": False}}
         # Any version of the address gets today's page: an old conversation shown again still plays.
@@ -412,7 +411,7 @@ class McpServer:
     @staticmethod
     def _rules(ctx: dict | None, project=None, scene=None) -> Rules:
         """What a scene may hold: an account gets the editor's limits, may keep files it uploaded, and may use its
-        customizations as the editor allows them; those already in `scene` (the one being replaced) stay, and a class
+        libraries as the editor allows them; those already in `scene` (the one being replaced) stay, and a class
         name means the version `project` already uses."""
         if not ctx:
             return GUEST
@@ -430,7 +429,7 @@ class McpServer:
 
     @staticmethod
     def _kit_code(plan: dict, ctx: dict | None) -> dict:
-        """The package of each customization version the plan uses ("library:version" -> {package, requires,
+        """The package of each library version the plan uses ("library:version" -> {package, requires,
         files}), for the player, which runs their Python: it can't fetch them (no cookies). Only versions this
         account may read, at most MAX_KIT_CODE in all."""
         ws = ctx["workspace"] if ctx else None
@@ -441,7 +440,7 @@ class McpServer:
                 continue
             kid, version = m.group(1), int(m.group(2))
             key = f"{kid}:{version}"
-            if key in out or not ws.kits.readable(ws.owner_key, kid, version):
+            if key in out or not ws.kits.readable(kid, version):
                 continue
             manifest = ws.kits.library_manifest(kid, version)
             files = ws.kits.library_files(kid, version)
@@ -452,16 +451,16 @@ class McpServer:
         return out
 
     def _kits_for(self, plan: dict, ctx: dict | None) -> dict:
-        """The player's share of a result whose plan uses customizations: their packages, by version."""
+        """The player's share of a result whose plan uses libraries: their packages, by version."""
         return {"kits": self._kit_code(plan, ctx)} if plan.get("kits") else {}
 
     @staticmethod
     def _kit_note(plan: dict) -> str:
-        """What the assistant should know when a clip plays customizations."""
+        """What the assistant should know when a clip plays libraries."""
         names = [k["class"] for k in plan.get("kits") or []]
         if not names:
             return ""
-        return (f" It uses customizations ({', '.join(names)}): the player runs their Python to play them; if one "
+        return (f" It uses library objects ({', '.join(names)}): the player runs their Python to play them; if one "
                 "fails to load, the player says so.")
 
     @staticmethod
@@ -564,7 +563,7 @@ class McpServer:
         url = f"{site}/app?project={pid}"
         gone = [m.name for m in scene.mobjects if is_kit_type(m.type) and MOBJECTS[m.type].blocked]
         if gone:
-            text += (f" {', '.join(gone)}: {'its' if len(gone) == 1 else 'their'} customization isn't available any "
+            text += (f" {', '.join(gone)}: {'its' if len(gone) == 1 else 'their'} library isn't available any "
                      "more, so it stays in the scene but draws nothing (remove it if it isn't wanted).")
         return {
             "content": [{"type": "text", "text": f"{text}{self._kit_note(plan)} Link to the project: {url}"
@@ -635,8 +634,7 @@ class McpServer:
                 if spec is None or spec.blocked:
                     return f"{key} (isn't available any more: it stays, drawing nothing)"
                 return f"{key} = {spec.kit['class']} (custom {spec.kit['kind']})"
-            lines += ["It uses customizations (the user's custom objects and animations; keep their types as they "
-                      "are): " + "; ".join(kit(k) for k in used) + ".", ""]
+            lines += ["It uses library objects and animations (keep their types as they are): " + "; ".join(kit(k) for k in used) + ".", ""]
         lines += [json.dumps(scene_spec(s), ensure_ascii=False, separators=(",", ":")) for s in project.scenes]
         return {"content": [{"type": "text", "text": "\n".join(lines)}]}
 
@@ -881,7 +879,7 @@ def mount_mcp(app: FastAPI, site_url: str = "", account=None,
 
     @app.get("/mcp/kit-frame")
     def kit_frame(request: Request):
-        """The player says whether a scene's customizations played: ok, or failed (blocked: the old player, whose
+        """The player says whether a scene's libraries played: ok, or failed (blocked: the old player, whose
         nested sandbox frame the chat didn't allow). One log line, nothing about the conversation."""
         said = str(request.query_params.get("s") or "")[:16]
         if reports.take():

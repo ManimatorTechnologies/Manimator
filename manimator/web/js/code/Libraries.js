@@ -1,4 +1,4 @@
-// Customizations' classes for the visual editor's engine (engine/kits.js registerKits): Python loads (Pyodide,
+// Libraries' classes for the visual editor's engine (engine/kits.js registerKits): Python loads (Pyodide,
 // code/PyBridge.js) the first time a scene uses one, the library version is written into it, and each class becomes
 // an engine class whose make() calls the Python class with the object's settings.
 //

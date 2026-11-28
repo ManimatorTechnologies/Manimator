@@ -41,14 +41,15 @@ MAX_LINE = 88
 
 
 # Web mode: a FILE value is just the name of an uploaded file. Generated code needs a path, so the
-# caller says where the uploads live ("assets" for exported code, an absolute folder for rendering).
-_ASSET_ROOT: ContextVar[str | None] = ContextVar("manimator_asset_root", default=None)
+# caller says where the uploads live ("Assets" in the Python download, "assets" for the plan) and, optionally, the
+# name each file has there (the download renames them: export.asset_names).
+_ASSET_ROOT: ContextVar[tuple[str, dict] | None] = ContextVar("manimator_asset_root", default=None)
 ASSET_NAME = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
 
 @contextmanager
-def asset_root(root):
-    token = _ASSET_ROOT.set(None if root is None else str(root))
+def asset_root(root, names: dict[str, str] | None = None):
+    token = _ASSET_ROOT.set(None if root is None else (str(root), dict(names or {})))
     try:
         yield
     finally:
@@ -163,12 +164,13 @@ def expr_node(text, variables, subst: dict[str, str] | None = None) -> Expr:
 
 
 def file_node(v) -> Node:
-    root = _ASSET_ROOT.get()
-    if root is None:  # no asset folder (plain code generation): the path as typed
+    where = _ASSET_ROOT.get()
+    if where is None:  # no asset folder (plain code generation): the path as typed
         return Lit(py_str(str(v)), str(v))
     if not ASSET_NAME.match(str(v)) or str(v).startswith("."):  # never anything but a plain file name
         raise ValueError("invalid file name")
-    return Asset(py_str(root.rstrip("/\\") + "/" + str(v)), str(v))
+    root, names = where
+    return Asset(py_str(root.rstrip("/\\") + "/" + names.get(str(v), str(v))), str(v))
 
 
 def value_node(p: Param, v, names: dict[str, str]) -> Node:
@@ -1023,21 +1025,32 @@ def font_defaults(sources: list[str], bundled: bool = False) -> list[str]:
     return [*note, *(f"{name}.set_default(font={py_str(TEXT_FONT)})" for name in classes)]
 
 
-# The zip download (manimator/export.py) puts the fonts the text uses in fonts/ next to scene.py.
-FONT_LOADER = """import pathlib
-
-import manimpango
-from manim import *
-
-# The fonts Manimator draws text with, from the fonts folder next to this file: nothing to install.
-for font_file in sorted((pathlib.Path(__file__).parent / "fonts").glob("*/*.ttf")):
+FONTS_FOLDER = "Fonts"
+# The Python download (manimator/export.py) has the fonts the text uses in Fonts/ and the uploaded files in Assets/,
+# next to Scenes.py. The file finds them from its own folder, so Manim may be run from anywhere.
+FOLDER_LINE = "FOLDER = pathlib.Path(__file__).parent  # this file's folder"
+FONT_LOADER = f"""# The fonts Manimator draws text with, in {FONTS_FOLDER}/: nothing to install.
+for font_file in sorted((FOLDER / "{FONTS_FOLDER}").glob("*/*.ttf")):
     manimpango.register_font(str(font_file))
+"""
+ASSETS_LINE = """# The pictures and SVG files, in Assets/: Manim looks for them in its assets folder.
+config.assets_dir = str(FOLDER)
 """
 
 
+def header_imports(bundled_fonts: bool = False, bundled_assets: bool = False) -> str:
+    """The lines a file starts with: Manim's names, and what finds the files the download has next to it."""
+    if not (bundled_fonts or bundled_assets):
+        return "from manim import *\n"
+    lines = ["import pathlib", "", *(["import manimpango"] if bundled_fonts else []), "from manim import *", "",
+             FOLDER_LINE]
+    return ("\n".join(lines) + "\n" + (FONT_LOADER if bundled_fonts else "")
+            + (ASSETS_LINE if bundled_assets else ""))
+
+
 def kit_imports(project: Project) -> list[str]:
-    """The import of each customization's class the project uses, from its Python package (server/kits.py), which
-    the zip download has next to scene.py."""
+    """The import of each library's class the project uses, from its Python package (server/kits.py), which
+    the Python download has next to Scenes.py."""
     classes: dict[str, list[str]] = {}
     for key in kit_types_in(project):
         spec = kit_spec(key)
@@ -1048,14 +1061,16 @@ def kit_imports(project: Project) -> list[str]:
     return [f"from {package} import {', '.join(names)}" for package, names in classes.items()]
 
 
-def project_source(project: Project, file_name: str = "scene.py", bundled_fonts: bool = False) -> str:
-    """The whole project as one Python file. `bundled_fonts`: for the zip download, which has the fonts with it."""
+def project_source(project: Project, file_name: str = "Scenes.py", bundled_fonts: bool = False,
+                   bundled_assets: bool = False) -> str:
+    """The whole project as one Python file. `bundled_fonts`, `bundled_assets`: for the Python download, which has
+    the fonts and the uploaded files with it."""
     first = safe_identifier(project.scenes[0].name) if project.scenes else "Scene1"
     scenes = [scene_source(scene, project) for scene in project.scenes]
-    parts = [HEADER.format(file=file_name, scene=first), FONT_LOADER if bundled_fonts else "from manim import *\n"]
+    parts = [HEADER.format(file=file_name, scene=first), header_imports(bundled_fonts, bundled_assets)]
     imports = kit_imports(project)
     if imports:
-        parts.append("# Customizations: Python packages next to this file\n" + "\n".join(imports) + "\n")
+        parts.append("# Libraries: Python packages next to this file\n" + "\n".join(imports) + "\n")
     defaults = font_defaults(scenes, bundled_fonts)
     if defaults:
         parts.append("\n".join(defaults) + "\n")

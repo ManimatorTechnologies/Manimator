@@ -176,7 +176,7 @@ function PropertiesTab({ m }) {
   </div>`;
 }
 
-/** A newer version of this customization the visitor can add (the one the editor's Custom group offers), if the
+/** A newer version of this library (the one the palette offers), if the
  *  object is an older one: updating moves the whole project's uses of it to that version (a project holds one
  *  version of each, and a version's animations play only on its own object). */
 function NewerKit({ m }) {

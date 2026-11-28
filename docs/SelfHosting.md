@@ -79,7 +79,7 @@ and per-request platforms are a poor fit: sessions need a disk.
   operations and functions. It never reaches the generated code as text.
 - **Nothing a visitor makes runs on the server.** No Manim, LaTeX or ffmpeg is installed: formulas are evaluated, text
   and LaTeX drawn and videos made in the visitor's own browser, under the site's Content-Security-Policy (no `eval`).
-  Customizations' code runs only in a sandboxed frame (`manimator/web/sandbox/`).
+  The libraries' code runs only in a sandboxed frame (`manimator/web/sandbox/`).
 - **Limits everywhere.** Request size, upload size, files per visitor, objects and steps per project, requests per
   second, new visitors per IP.
 - **Browser protections:** a Content-Security-Policy (scripts only from the site itself), no framing, no content

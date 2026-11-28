@@ -41,6 +41,9 @@
   html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; color: var(--text);
                font: 13px/1.4 var(--font); }
   .app { display: flex; flex-direction: column; align-items: flex-start; width: 100%; }
+  /* Claude's phone app gives the frame the whole screen width, with none of the margin its answer text has: the
+     page keeps that margin itself. */
+  .mobile:not(.fullscreen) .app { padding: 0 18px; }
   /* The part of the explanation this clip illustrates (ShowAnimation's "text"), above the clip */
   .prose { width: 100%; margin: 0 0 14px; color: var(--prose); font: 15.66px/22.4px var(--prose-font);
            -webkit-font-smoothing: antialiased; overflow-wrap: anywhere; user-select: text; cursor: auto; }
@@ -193,6 +196,7 @@ let context = {};
 function applyContext(ctx = {}) {
   context = { ...context, ...ctx };
   if (context.theme) root.dataset.theme = context.theme;
+  root.classList.toggle("mobile", context.platform === "mobile");
   for (const [name, value] of Object.entries(context.styles?.variables || {})) {
     if (value) root.style.setProperty(name, value);
   }
@@ -223,7 +227,9 @@ function layout() {
   const dims = context.containerDimensions || {};
   const room = full ? window.innerHeight - 32 : (dims.height ?? dims.maxHeight ?? Infinity);
   const below = (bar.hidden ? 0 : 40) + (notes.hidden ? 0 : notes.offsetHeight);
-  const across = full ? document.body.clientWidth - 32 : Math.min(document.body.clientWidth, INLINE_WIDTH);
+  const app = stage.parentElement, pad = getComputedStyle(app);
+  const inner = app.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+  const across = full ? document.body.clientWidth - 32 : Math.min(inner, INLINE_WIDTH);
   const width = Math.min(across, (room - below) * 16 / 9);
   stage.style.width = Number.isFinite(width) && width > 0 ? `${Math.floor(width)}px` : "100%";
   bar.style.width = stage.style.width;
@@ -424,7 +430,7 @@ const engineReady = import(`${SITE}/static/js/engine/index.js`)
   .then(({ createEngine }) => createEngine({ canvas, fontsUrl: `${SITE}/static/fonts` }));
 engineReady.catch(() => {});
 
-/** The engine for a scene with customizations (Python libraries, server/kits.py). Their Python runs right in this
+/** The engine for a scene with libraries (Python packages, server/kits.py). Their Python runs right in this
  *  page, beside the chat connection (the chat allows no nested frame for the site's sandbox), in Pyodide; their
  *  files come with the scene (`libraries`). */
 async function directEngine(kits, libraries) {

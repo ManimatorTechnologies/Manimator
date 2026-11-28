@@ -13,7 +13,6 @@ from __future__ import annotations
 import copy
 import itertools
 import json
-import re
 import threading
 import time
 import zlib
@@ -73,6 +72,10 @@ def _pack(text: str) -> bytes:
     return zlib.compress(text.encode(), 1)
 
 
+def _unpack_text(blob: bytes) -> str:
+    return zlib.decompress(blob).decode()
+
+
 def _unpack(blob: bytes) -> Project:
     return Project.from_dict(json.loads(zlib.decompress(blob)))
 
@@ -121,6 +124,15 @@ class Session:
                 "undo_label": self._undo[-1].label if self._undo else "",
                 "redo_label": self._redo[-1].label if self._redo else "",
             }
+
+    def mentioned(self, names) -> set[str]:
+        """Which of `names` the open project, or any step of its undo and redo, mentions (an uploaded file a deleted
+        object used comes back with an undo)."""
+        with self.lock:
+            texts = [_dumps(self.project.to_dict())]
+            for e in (*self._undo, *self._redo):
+                texts += [_unpack_text(e.before), _unpack_text(e.after)]
+        return {n for n in names if any(n in t for t in texts)}
 
     def load(self, project: Project) -> list[str]:
         with self.lock:
@@ -256,7 +268,7 @@ class Session:
 
     def kept_states(self) -> list[bytes]:
         """The project and every state undo or redo can bring back, as JSON (server/web.py looks in them for the
-        customization versions still in use)."""
+        library versions still in use)."""
         with self.lock:
             now = _dumps(self.project.to_dict()).encode()
             blobs = {id(b): b for e in [*self._undo, *self._redo] for b in (e.before, e.after)}
@@ -424,7 +436,7 @@ def _kit_gate(s: Session, key) -> None:
     s.kits(key)
     clash = ops.kit_class_clash(s.project, key)
     if clash:
-        raise OpError(f"This project already uses another customization called {clash}. Use one of them.")
+        raise OpError(f"This project already uses another library called {clash}. Use one of them.")
 
 
 def _setup_refs(scene: Scene, mob_id: str) -> set[str]:
@@ -523,67 +535,6 @@ def set_setting(s: Session, name: str, value) -> None:
         s.project.settings.quality = value
     else:
         raise OpError(f"Unknown setting {name!r}.")
-
-
-# ---------------------------------------------------------------------- code (the Code view)
-MAX_CODE = 200_000  # characters of the script
-MAX_CODE_FILES = 50
-DATA_EXTENSIONS = (".csv", ".tsv", ".json", ".txt", ".mol", ".sdf", ".xml")
-CODE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}$")
-
-
-def _code(s: Session) -> dict:
-    if s.project.code is None:
-        s.project.code = {"text": "", "files": []}
-    return s.project.code
-
-
-def _code_file_name(name) -> str:
-    name = str(name or "").strip()
-    if not CODE_FILE_RE.match(name) or not name.lower().endswith(DATA_EXTENSIONS):
-        raise OpError("Name data files with letters, digits, spaces, dots, _ or -, ending in .csv, .tsv, .json, .txt, "
-                      ".mol, .sdf or .xml.")
-    return name
-
-
-@op("Edit code")
-def set_code(s: Session, text: str) -> None:
-    text = str(text)
-    if len(text) > MAX_CODE:
-        raise OpError(f"The code is too long (up to {MAX_CODE:,} characters).")
-    _code(s)["text"] = text
-
-
-@op("Add data file")
-def add_code_file(s: Session, name: str, asset: str) -> str:
-    """Adds an uploaded file under `name` (the script opens it by that name); a file of that name is replaced."""
-    name = _code_file_name(name)
-    if s.assets is not None:
-        asset = s.assets(asset)
-    files = [f for f in _code(s)["files"] if f["name"] != name]
-    if len(files) >= MAX_CODE_FILES:
-        raise OpError(f"A project can have up to {MAX_CODE_FILES} data files.")
-    s.project.code["files"] = [*files, {"name": name, "asset": str(asset)}]
-    return name
-
-
-@op("Remove data file")
-def remove_code_file(s: Session, name: str) -> None:
-    code = _code(s)
-    code["files"] = [f for f in code["files"] if f["name"] != name]
-
-
-@op("Rename data file")
-def rename_code_file(s: Session, name: str, new_name: str) -> str:
-    code = _code(s)
-    new_name = _code_file_name(new_name)
-    if new_name != name and any(f["name"] == new_name for f in code["files"]):
-        raise OpError(f"There is already a file named {new_name}.")
-    found = next((f for f in code["files"] if f["name"] == name), None)
-    if found is None:
-        raise OpError("That file is already gone.")
-    found["name"] = new_name
-    return new_name
 
 
 # ---------------------------------------------------------------------- objects
@@ -750,7 +701,7 @@ def _check_anim(scene: Scene, anim: str, target_id: str | None, method: str | No
 
 
 def _kit_target(scene: Scene, anim: str, target) -> None:
-    """A customization's animation plays only on its own package's object (AnimSpec.only)."""
+    """A library's animation plays only on its own package's object (AnimSpec.only)."""
     spec = ANIMATIONS.get(anim) if is_kit_type(anim) else None
     if spec is not None and spec.only and target.type not in spec.only:
         owner = MOBJECTS[spec.only[0]]
@@ -901,7 +852,7 @@ def remove_animation(s: Session, scene_id: str, step: int, index: int) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------- customizations
+# ---------------------------------------------------------------------- libraries
 
 
 def _refit(params, values, scene: Scene, assets) -> dict:
@@ -917,9 +868,9 @@ def _refit(params, values, scene: Scene, assets) -> dict:
     return out
 
 
-@op("Update customization")
+@op("Update library")
 def update_kit(s: Session, kit_id: str, version: int) -> dict:
-    """Move every use of one customization in the project to another of its versions (the newest the editor offers):
+    """Move every use of one library in the project to another of its versions (the newest the editor offers):
     a project holds one version of a package, and a version's animations play only on its own object. Objects become
     that version's object and animations its animation of the same class; settings it still has keep their values,
     new ones start at their defaults. Refused when a step plays an animation that version doesn't have."""
@@ -928,7 +879,7 @@ def update_kit(s: Session, kit_id: str, version: int) -> dict:
     objects = {m.type for sc in s.project.scenes for m in sc.mobjects if ours(m.type)}
     animations = {a.anim for sc in s.project.scenes for st in sc.steps for a in st.animations if ours(a.anim)}
     if not objects and not animations:
-        raise OpError("This project doesn't use that customization.")
+        raise OpError("This project doesn't use that library.")
     if s.kits is None:
         raise OpError("Custom objects and animations aren't available here.")
     moved = {key: kit_type(kit_id, version, KIT_TYPE_RE.match(key).group(3) or "") for key in objects | animations}
@@ -942,7 +893,7 @@ def update_kit(s: Session, kit_id: str, version: int) -> dict:
         if new in table.custom:
             continue
         spec = ops.kit_spec(old)
-        name = spec.kit.get("name") if spec is not None and spec.kit else "this customization"
+        name = spec.kit.get("name") if spec is not None and spec.kit else "this library"
         if old in objects or not exists:
             raise OpError(f"That version of {name} can't be used here.")
         where = next(f"step {i + 1} of {sc.name}" for sc in s.project.scenes for i, st in enumerate(sc.steps)
@@ -950,7 +901,7 @@ def update_kit(s: Session, kit_id: str, version: int) -> dict:
         raise OpError(f"That version of {name} has no {spec.title if spec else 'such'} animation, and {where} plays "
                       "it. Remove it there first.")
     for new in moved.values():
-        s.kits(new)  # may this visitor use that version (theirs, or approved and in their library)?
+        s.kits(new)  # may that version be used (the library's newest)?
     count = {"objects": 0, "animations": 0}
     for scene in s.project.scenes:
         for m in scene.mobjects:
@@ -973,7 +924,7 @@ def update_kit(s: Session, kit_id: str, version: int) -> dict:
     for new in moved.values():
         clash = ops.kit_class_clash(s.project, new)
         if clash:
-            raise OpError(f"This project also uses another customization called {clash}, which that version can't "
+            raise OpError(f"This project also uses another library called {clash}, which that version can't "
                           "go with.")
     return count
 
