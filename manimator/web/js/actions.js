@@ -189,7 +189,7 @@ export async function startRender(scope) {
     return;
   }
   const sc = scene();
-  const label = { preview: `Previewing ${sc.name} (480p)`, scene: `Rendering ${sc.name}`, all: "Rendering all scenes" }[scope];
+  const label = { preview: `Previewing ${sc.name} (480p)`, scene: `Rendering ${sc.name}` }[scope];
   revokeVideos();
   if (!exporter.canMakeVideos()) {
     renderAbort = null;
@@ -207,8 +207,8 @@ export async function startRender(scope) {
   let lastEmit = 0;
   let sandbox = null;
   try {
-    const res = scope === "all" ? await get("/api/plan?all=1") : await get(`/api/plan?scene_id=${encodeURIComponent(sc.id)}`);
-    const plans = scope === "all" ? res.plan.scenes : [res.plan];
+    const res = await get(`/api/plan?scene_id=${encodeURIComponent(sc.id)}`);
+    const plans = [res.plan];
     const { BuildCache } = await import("./engine/plan/build.js");
     const { openSandbox, usesKits } = await import("./sandboxed.js");
     sandbox = plans.some(usesKits) ? await openSandbox() : null; // libraries' code runs only there

@@ -52,7 +52,7 @@ install `RequirementsDev.txt` instead; those need ffmpeg and a LaTeX distributio
 | **Objects** | Layer order (top of the list draws on top). The eye icon means *on screen when the scene starts*. It switches off automatically when you add an animation that brings the object in, such as Create or FadeIn. |
 | **Scene tabs** | Along the bottom, like sheets in a spreadsheet. Each scene becomes its own video. Click a tab to switch to it (this also deselects any object, so the Inspector shows the scene), **+** to add one, drag to reorder, and right-click to duplicate or delete. Rename a scene in the Inspector. |
 | **Animation** | A timeline plus an ordered list of steps. **＋ Animate** adds a step for the selected object: Appear, Disappear, Emphasize, Transform, or Move (which includes `.animate` with any method). With nothing selected (click the scene's tab to deselect), it animates the scene itself, whose own animations (camera moves and more, see **Scene types**) depend on its type. Select a step to set its duration, easing and stagger, or to play more animations at the same time. |
-| **Render** | **F6** makes the scene's video at the chosen quality, and **F7** one video per scene; Render → Quick preview makes a 480p one. The videos are made in your browser and play in a window that opens when a render starts (Render menu → Show render output opens it again). |
+| **Render** | **F6** makes the scene's video at the chosen quality; Render → Quick preview makes a 480p one. The video is made in your browser and plays in a window that opens when a render starts (Render menu → Show render output opens it again). |
 
 ### Objects
 

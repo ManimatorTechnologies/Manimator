@@ -27,7 +27,7 @@ const SHORTCUTS = `Ctrl+N  New Project        Ctrl+S  Download (Python ZIP)
 Ctrl+Z  Undo               Ctrl+Y  Redo
 Ctrl+D  Duplicate          Del     Delete      Esc     Cancel / deselect
 Arrows  Nudge 0.1 (Shift: 0.5)                 Ctrl+G  Grid
-F5 / Space  Play           F6  Render scene    F7  Render all scenes
+F5 / Space  Play           F6  Render scene
 Drag a number's label sideways to change it. Hold Shift while placing or dragging to flip snapping.`;
 
 const toggleGrid = () => { store.grid = !store.grid; emit(); };
@@ -49,7 +49,6 @@ function onKey(e) {
   }
   if (k === "F5") return handle(togglePlay);
   if (k === "F6") return handle(() => startRender("scene"));
-  if (k === "F7") return handle(() => startRender("all"));
   if (ctrl && lower === "s") return handle(download);
   if (ctrl && lower === "n") return handle(() => newProject());
   if (ctrl && lower === "r") return handle(() => {}); // no accidental page reloads
@@ -148,8 +147,7 @@ function buildMenus() {
     Render: (e) => (checkEncodable(), openMenuAt(e, [
       { label: "Quick preview (480p)", onClick: () => startRender("preview") },
       { label: "Render this scene", key: "F6", onClick: () => startRender("scene") },
-      { label: "Render all scenes", key: "F7", onClick: () => startRender("all") },
-      { label: "Quality", title: "Quality for Render this scene / Render all scenes", children: store.catalog.qualities.map(([q, label]) => ({
+      { label: "Quality", title: "Quality for Render this scene", children: store.catalog.qualities.map(([q, label]) => ({
         label,
         icon: q === project().settings.quality ? html`<${Icon} name="check" size=${15} />` : "",
         disabled: encodable?.[q] === false, // this browser can't encode it
@@ -187,8 +185,6 @@ function Topbar() {
     <div class="group end">
       <button class="btn ghost collapse" title="Render this scene at the chosen quality (F6)" disabled=${running}
         onClick=${() => startRender("scene")}><${Icon} name="film" /><span class="lbl">Render scene</span></button>
-      <button class="btn ghost collapse" title="Render every scene (F7)" disabled=${running}
-        onClick=${() => startRender("all")}><${Icon} name="layers" /><span class="lbl">Render all</span></button>
     </div>
   </header>`;
 }
