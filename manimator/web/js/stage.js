@@ -11,7 +11,7 @@ import {
 import { Icon, openMenu } from "./ui.js";
 import {
   FH, FW, PH, PW, animSummary, clamp, drawsOwnContent, groupMembers, kindOf, newGesture, round, sceneSeconds, snap,
-  transformRole,
+  transformRole, typeLabel,
 } from "./util.js";
 
 function position(m) {
@@ -446,7 +446,7 @@ export function Stage() {
         store.previewFailed === sc.id ? "Preview failed" : "Loading preview…"}</span>`}</div>`}
       ${empty && !store.armed && editing && html`<div class="stage-hint">Empty Scene</div>`}
       ${preview && store.playback && html`<${Player} duration=${preview.duration ?? seconds} />`}
-      ${store.armed && html`<div class="stage-banner">Click to place <b>${store.armed}</b> · Esc cancels · Shift snaps</div>`}
+      ${store.armed && html`<div class="stage-banner">Click to place <b>${typeLabel(store.armed)}</b> · Esc cancels · Shift snaps</div>`}
     </div>
     </div>
   </div>`;

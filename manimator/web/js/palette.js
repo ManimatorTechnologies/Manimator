@@ -18,8 +18,9 @@ export function iconImg(key, cls = "") {
     onLoad=${(e) => e.target.classList.add("ok")} onError=${(e) => e.target.remove()} />`;
 }
 
-// Objects without a spot of their own (graphs, groups, helpers) are added right away.
-const placeable = (spec) => spec.positioned || spec.pointParams.length > 0;
+// Objects without a spot of their own (graphs, groups, helpers, a sound) are added right away.
+const placeable = (spec) => !spec.params.some((p) => p.accept === "audio")
+  && (spec.positioned || spec.pointParams.length > 0);
 
 function PaletteButton({ spec }) {
   const armed = store.armed === spec.key;

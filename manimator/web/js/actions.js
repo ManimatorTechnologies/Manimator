@@ -4,18 +4,19 @@ import { chooseLocalFile, downloadFromServer, get, post, uploadAsset } from "./a
 import { openAnimPicker, SCENE_TARGET } from "./animpicker.js";
 import { applyState, emit, mobSpec, project, scene, selected, sendThumbnail, sop, status, store } from "./store.js";
 import { alertDialog, confirmDialog } from "./ui.js";
-import { fileKind, sceneActions } from "./util.js";
+import { fileKind, sceneActions, typeLabel } from "./util.js";
 
 // ---------------------------------------------------------------- objects
 export async function addObject(type, x, y) {
   const spec = mobSpec(type);
+  const name = typeLabel(type); // "Sound", not a library's "kit:…:Sound"
   let target = null;
   if (spec.needsTarget) {
     target = store.selectedId;
     if (!target) {
       await alertDialog({
-        title: `Add ${type}`,
-        message: `A ${type} attaches to another object.\n\nSelect that object on the canvas first, then add the ${type} again.`,
+        title: `Add ${name}`,
+        message: `A ${name} attaches to another object.\n\nSelect that object on the canvas first, then add the ${name} again.`,
       });
       return;
     }
@@ -25,10 +26,11 @@ export async function addObject(type, x, y) {
   const id = await sop("add_mobject", { type, x, y, target_id: target });
   if (id) {
     Object.assign(store, { selectedId: id, inspectorTab: "props" });
-    status(scene().kind !== kindBefore
-      ? `Added ${type}. This scene is now a ${scene().kind}; set its camera in the scene settings (click empty canvas).`
-      : `Added ${type}. Drag it to move it, and change its look on the right.`);
     const file = spec.params.find((p) => p.kind === "file");
+    status(scene().kind !== kindBefore
+      ? `Added ${name}. This scene is now a ${scene().kind}; set its camera in the scene settings (click empty canvas).`
+      : file?.accept === "audio" ? `Added ${name}. It plays its sound from when it comes on screen.`
+      : `Added ${name}. Drag it to move it, and change its look on the right.`);
     if (file) {
       let value = null;
       const chosen = await chooseLocalFile(fileKind(file.accept).choose);
@@ -36,7 +38,7 @@ export async function addObject(type, x, y) {
         try { value = (await uploadAsset(chosen)).name; } catch (err) { status(err.message, "error"); return; }
       }
       if (value) await sop("set_param", { mob_id: id, name: file.name, value });
-      else status(`Added ${type}. Choose its file on the right.`);
+      else status(`Added ${name}. Choose its file on the right.`);
     }
   }
 }
