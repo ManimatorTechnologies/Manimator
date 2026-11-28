@@ -5,7 +5,7 @@
 //   const { boxes, errors, view, scene_error } = await engine.show(plan);
 //   engine.drag(id, dx, dy);   // draws an object moved (while it is dragged), until drag(null)
 //   engine.renderAt(t);        // draws the video at t seconds now; renderAt(null): the editor's picture again
-//   engine.play(from, onTime); // plays from `from` seconds in real time; engine.stop()
+//   engine.play(from, onTime); // plays from `from` seconds in real time, with the scene's sounds; engine.stop()
 //   engine.resize(w, h);       // pixel size; redraws
 //   await engine.snapshotPNG({ width: 640, height: 360 });
 //   engine.dispose();
@@ -16,6 +16,7 @@ import { loadOpentype } from "./mw/lib.js";
 import { BuildCache, buildObjects, loadPlanAssets } from "./plan/build.js";
 import { MovingCamera, ThreeDCamera } from "./scene/cameras.js";
 import { Timeline } from "./scene/timeline.js";
+import { SoundPlayer } from "./sound.js";
 
 let fontsReady = null;
 const fonts = (url) => (fontsReady ??= loadOpentype().then((opentype) => loadFonts(url, opentype)));
@@ -49,7 +50,9 @@ function viewOf(camera) {
   return [0, 0, config.frame_width];
 }
 
-export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", fetchAsset = defaultFetchAsset } = {}) {
+/** `sound`: false where nothing should play out loud (the sandboxed frame: the page outside it plays the sounds). */
+export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", fetchAsset = defaultFetchAsset,
+  sound = true } = {}) {
   await fonts(fontsUrl.replace(/\/dejavu\/?$/, "")); // (older pages named the DejaVu folder)
   const cache = new BuildCache();
   let target = canvas;
@@ -59,6 +62,7 @@ export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", 
   let frameRequest = 0;
   let token = 0;
   let player = null; // { raf, start, from, onTime }
+  const sounds = sound ? new SoundPlayer(fetchAsset) : null;
 
   /** Draws at the next screen refresh (once, however often it is asked). */
   function drawSoon() {
@@ -79,6 +83,7 @@ export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", 
   function stopPlayer() {
     if (player) cancelAnimationFrame(player.raf);
     player = null;
+    sounds?.stop();
   }
 
   const engine = {
@@ -146,6 +151,7 @@ export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", 
       }
       stopPlayer();
       shown = { plan, timeline, layout, view: viewOf(camera), ready: null };
+      sounds?.use(plan);
       dragging = null;
       time = null;
       if (draw) drawSoon(); // after the editor has had a chance to move a dragged object (drag())
@@ -192,11 +198,12 @@ export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", 
       if (!shown) return;
       const start = performance.now();
       const startAt = from >= engine.duration ? 0 : from;
+      sounds?.play(startAt, engine.duration);
       const tick = () => {
         const t = startAt + (performance.now() - start) / 1000;
         const ended = t >= engine.duration;
         engine.renderAt(ended ? engine.duration : t);
-        if (ended) player = null;
+        if (ended) player = null; // (the sounds stop at the scene's end by themselves)
         else player.raf = requestAnimationFrame(tick);
         onTime(time, ended);
       };
@@ -250,6 +257,7 @@ export async function createEngine({ canvas = null, fontsUrl = "/static/fonts", 
     /** Frees the built objects. */
     dispose() {
       stopPlayer();
+      sounds?.close();
       if (frameRequest) cancelAnimationFrame(frameRequest);
       shown = null;
       target = null;

@@ -46,6 +46,8 @@ export const SCENE_METHODS = {
   bring_to_front: [["*mobjects"], (s, a) => s.bring_to_front(...a.mobjects)],
   bring_to_back: [["*mobjects"], (s, a) => s.bring_to_back(...a.mobjects)],
   clear: [[], (s) => s.clear()],
+  // a sound starts here (the plan's "sounds" say when): engine/sound.js plays it, nothing to draw
+  add_sound: [["sound_file", "time_offset", "gain"], () => null],
 };
 
 export class Scene {

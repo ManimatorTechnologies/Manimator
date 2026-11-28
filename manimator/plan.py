@@ -123,10 +123,24 @@ def scene_plan(scene: Scene, project: Project) -> dict:
         "screen_states": [sorted(s, key=scene.mob_index) for s in screen_states(scene)],
         "screen_orders": screen_orders(scene),
     }
+    sounds = _sounds(scene, steps)
+    if sounds:  # only then, like "kits": plans without sounds (and their stored renders' names) stay as they were
+        plan["sounds"] = sounds
     kits = scene_kits(scene)
     if kits:  # only then: plans without custom types (and so their stored renders' names) stay as they were
         plan["kits"] = kits
     return plan
+
+
+def _sounds(scene: Scene, steps: list[dict]) -> list[dict]:
+    """The sounds the scene plays, for the browser (codegen.sound_events): each file from `start` seconds, at `gain`
+    decibels, to its end or the scene's."""
+    starts, t = [], 0.0
+    for s in steps:
+        starts.append(round(t, 6))
+        t += s["run_time"]
+    return [{"id": e.mob_id, "asset": e.file, "start": 0.0 if e.step is None else starts[e.step], "gain": e.gain}
+            for e in codegen.sound_events(scene)]
 
 
 def scene_kits(scene: Scene) -> list[dict]:

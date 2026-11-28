@@ -6,7 +6,7 @@ import { html, useEffect, useRef, useState } from "./lib.js";
 import { chooseLocalFile, get, uploadAsset } from "./api.js";
 import { emit, status, store } from "./store.js";
 import { Dropdown, Icon } from "./ui.js";
-import { clamp, fmt, newGesture, round } from "./util.js";
+import { clamp, fileKind, fmt, newGesture, round } from "./util.js";
 
 const ARROWS = { UL: "↖", UP: "↑", UR: "↗", LEFT: "←", ORIGIN: "•", RIGHT: "→", DL: "↙", DOWN: "↓", DR: "↘" };
 const NUMERIC = new Set(["float", "int", "angle"]);
@@ -313,9 +313,9 @@ function CheckList({ value, options, onChange }) {
 function UploadField({ p, value, onChange }) {
   const [files, setFiles] = useState([]);
   useEffect(() => { get("/api/assets").then((r) => setFiles(r.files)).catch(() => {}); }, [value]);
-  const svg = p.accept === "svg";
+  const kind = fileKind(p.accept);
   const upload = async () => {
-    const file = await chooseLocalFile(svg ? ".svg,image/svg+xml" : "image/*");
+    const file = await chooseLocalFile(kind.choose);
     if (!file) return;
     try {
       const res = await uploadAsset(file);
@@ -325,7 +325,7 @@ function UploadField({ p, value, onChange }) {
       status(err.message, "error");
     }
   };
-  const mine = files.filter((n) => (svg ? /\.svg$/i : /\.(png|jpe?g|gif|bmp|webp)$/i).test(n)); // not videos
+  const mine = files.filter((n) => kind.fits.test(n));
   const label = (n) => n.replace(/-[0-9a-f]{8}(\.\w+)$/, "$1"); // hide the tag that keeps names unique
   return html`<div class="ctl">
     <${Select} value=${value || null} options=${mine.map((n) => [n, label(n)])}

@@ -28,6 +28,7 @@ from ..export import export_zip, imported_packages, script
 from ..model import ops
 from ..model.project import Project
 from ..plan import plan_hash, project_plan, scene_plan
+from ..registry.params import AUDIO_TYPES
 from . import docs
 from .addon import Addon, Core, LayeredFiles
 from .catalog import animation_json, catalog, mobject_json
@@ -510,11 +511,12 @@ def create_app(web: WebConfig, http=None, renderer=None, addon: Addon | None = N
         throttle(ws, "upload")
         if Path(name).suffix.lower() in VIDEO_TYPES:
             raise OpError("Videos stay in your browser: add them to a presentation.")
+        limit = web.max_audio_bytes if Path(name).suffix.lower() in AUDIO_TYPES else web.max_upload_bytes
         data = bytearray()
         async for chunk in request.stream():
             data += chunk
-            if len(data) > web.max_upload_bytes:
-                raise Refused(f"That file is too large (the limit is {web.max_upload_bytes // (1024 * 1024)} MB).", 413)
+            if len(data) > limit:
+                raise Refused(f"That file is too large (the limit is {limit // (1024 * 1024)} MB).", 413)
         if not data:
             raise OpError("That file is empty.")
         stored = await run_in_threadpool(ws.add_asset, name, bytes(data))

@@ -15,6 +15,17 @@
             more is deleted for good.</li>
         </ul>
 
+        <h3 id="sound">Sound</h3>
+        <p><strong>manimound</strong>'s <strong>Sound</strong> (the palette's <strong>Sound</strong> group) plays a
+          sound file you upload: MP3, WAV, OGG or M4A, up to 20 MB. It draws nothing. It plays from when it comes on
+          screen: from the scene's start if it is there from the start, or from the step that brings it in
+          (<strong>Play sound</strong>, or any animation that brings objects in). It plays to the end of the file or
+          of the scene, whichever is first: add a wait step to hear all of it. <strong>Volume (dB)</strong> sets how
+          loud it is.</p>
+        <p>Sounds show on the timeline's audio row, under the steps. They play in the editor, in presentations, and
+          in the videos you render; the Python download has the files in <code>Assets/</code> and starts each with
+          Manim's <code>self.add_sound(...)</code>, where Manim plays it to the end of the file.</p>
+
         <h2 id="adding">Adding a library</h2>
         <p>The libraries come from <a href="https://github.com/ManimatorTechnologies/ManimKit">ManimKit</a>, a
           repository on GitHub with one folder per library. To add yours, add its folder there with a pull
@@ -92,7 +103,10 @@
             <code>color</code>, <code>str</code>, <code>text</code>, <code>font</code>, <code>angle</code> (degrees in
             the manifest and the editor, radians in your code), <code>point</code> and <code>vector</code>
             (<code>[x, y]</code>), <code>direction</code> and <code>enum</code> (with <code>choices</code>). Each may
-            have a <code>default</code>, a <code>label</code> and a <code>tooltip</code>. <code>name</code> and a few
+            have a <code>default</code>, a <code>label</code> and a <code>tooltip</code>. An object may have one
+            <code>sound</code> setting: a sound file the user uploads (no default), which the object plays from when it
+            comes on screen; a <code>float</code> setting named <code>gain</code> sets its volume in decibels. Your
+            class gets the file's name (its path in <code>Assets/</code> in the Python download). <code>name</code> and a few
             other words Manim uses itself can't be setting names.</li>
           <li>A new version must keep the package name. Its objects, animations and settings may change.</li>
         </ul>

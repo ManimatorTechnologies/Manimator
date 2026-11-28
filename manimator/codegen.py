@@ -16,8 +16,8 @@ from .calltree import (
     Seq, join_call, number,
 )
 from .model.ops import (
-    is_action, kit_spec, kit_types_in, mobject_refs, sanitize_identifier, scene_kind, screen_states, top_level,
-    transform_role,
+    group_owners, is_action, kit_spec, kit_types_in, mobject_refs, sanitize_identifier, scene_kind, screen_states,
+    top_level, transform_role,
 )
 from .model.project import WAIT, AnimationItem, MethodCall, MobjectItem, Project, Scene, Step
 from .registry import ANIMATIONS, METHODS, MOBJECTS
@@ -164,6 +164,8 @@ def expr_node(text, variables, subst: dict[str, str] | None = None) -> Expr:
 
 
 def file_node(v) -> Node:
+    if v == "":  # no file chosen yet (a library's sound setting is passed even then)
+        return str_node("")
     where = _ASSET_ROOT.get()
     if where is None:  # no asset folder (plain code generation): the path as typed
         return Lit(py_str(str(v)), str(v))
@@ -969,7 +971,74 @@ def scene_code(scene: Scene, project: Project) -> SceneCode:
     codes, names = scene_objects(scene)
     walk = _Walk(scene, names)
     steps = [walk.step_code(i, step) for i, step in enumerate(scene.steps)]
-    return SceneCode(scene, names, scene_setup(scene, project), codes, _call_stmts(add_calls(scene, names)), steps)
+    adds = _call_stmts(add_calls(scene, names))
+    for event in sound_events(scene):  # Manim starts a sound at the scene's time when add_sound is called
+        try:
+            statement = Do(_self_call("self.add_sound", file_node(event.file),
+                                      **({"gain": num_node(event.gain)} if event.gain else {})))
+        except BAD_DATA:
+            continue
+        if event.step is None:
+            adds.append(statement)
+        else:
+            st = steps[event.step]
+            st.statements.insert(0, statement)
+            if st.play is not None:
+                st.play += 1
+    return SceneCode(scene, names, scene_setup(scene, project), codes, adds, steps)
+
+
+# ---------------------------------------------------------------------- sounds
+
+SOUND_GAIN = "gain"  # an object's number setting of this name: its sound's loudness, in decibels (Manim's add_sound)
+
+
+@dataclass(frozen=True)
+class SoundEvent:
+    """An object's sound starting: when it is on screen at the start (step None), or when step `step` brings it in.
+    It plays to the end of its file (Manim can't stop a sound), and again each time its object comes back."""
+
+    step: int | None
+    mob_id: str
+    file: str  # the uploaded file's stored name
+    gain: float
+
+
+def sound_param(type_key: str) -> Param | None:
+    """The object type's sound setting (a library's "sound": a file setting that takes sound files), if it has one."""
+    spec = MOBJECTS.get(type_key)
+    if spec is None or getattr(spec, "blocked", False):
+        return None
+    return next((p for p in spec.params if p.kind == FILE and p.accept == "audio"), None)
+
+
+def sound_events(scene: Scene) -> list[SoundEvent]:
+    """Every sound the scene plays, in the order its objects are listed: an object with a sound file plays it from
+    when it (or the group holding it) comes on screen."""
+    owners = group_owners(scene)
+    states = None
+    out = []
+    for m in scene.mobjects:
+        p = sound_param(m.type)
+        value = m.params.get(p.name) if p is not None else None
+        if not isinstance(value, str) or not value:
+            continue
+        g = next((q for q in MOBJECTS[m.type].params if q.name == SOUND_GAIN and q.kind == FLOAT), None)
+        try:
+            gain = float(m.params.get(SOUND_GAIN, g.default)) if g is not None else 0.0
+        except BAD_DATA:
+            gain = 0.0
+        top = m.id
+        for _ in range(len(scene.mobjects)):  # members come and go with the group holding them
+            if top not in owners:
+                break
+            top = owners[top]
+        states = states if states is not None else screen_states(scene)
+        if top in states[0]:
+            out.append(SoundEvent(None, m.id, value, gain))
+        out += [SoundEvent(i, m.id, value, gain) for i in range(len(scene.steps))
+                if top not in states[i] and top in states[i + 1]]
+    return out
 
 
 def scene_class_names(project: Project) -> dict[str, str]:
@@ -1033,7 +1102,7 @@ FONT_LOADER = f"""# The fonts Manimator draws text with, in {FONTS_FOLDER}/: not
 for font_file in sorted((FOLDER / "{FONTS_FOLDER}").glob("*/*.ttf")):
     manimpango.register_font(str(font_file))
 """
-ASSETS_LINE = """# The pictures and SVG files, in Assets/: Manim looks for them in its assets folder.
+ASSETS_LINE = """# The pictures, SVG files and sounds, in Assets/: Manim looks for them in its assets folder.
 config.assets_dir = str(FOLDER)
 """
 

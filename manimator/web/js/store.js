@@ -254,7 +254,7 @@ async function drawFrame(sceneId) {
   const engine = await activeEngine();
   engine.setQuality(project()?.settings?.quality ?? "h"); // the frame rate the video is made at
   const shown = await engine.show(res.plan);
-  return shown && { ...shown, scene_id: res.scene_id, version: res.version };
+  return shown && { ...shown, scene_id: res.scene_id, version: res.version, sounds: res.plan.sounds ?? [] };
 }
 
 let frameBusy = false;

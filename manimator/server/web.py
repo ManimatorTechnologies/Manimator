@@ -24,6 +24,7 @@ from pathlib import Path
 from ..model import ops
 from ..model.project import FILE_SUFFIX, OLD_FILE_SUFFIX, Project
 from ..registry.custom import KIT_TYPE_RE
+from ..registry.params import AUDIO_TYPES
 from .kits import kit_versions_in
 from .plans import Plan, local_plan
 from .session import OpError, ProjectLimits, Session
@@ -46,7 +47,7 @@ DATA_TYPES = {".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": 
               # molecules, for chemistry libraries (manimchem): served as plain text, never as a page
               ".mol": "text/plain", ".sdf": "text/plain", ".xml": "text/plain"}
 ASSET_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
-               ".bmp": "image/bmp", ".webp": "image/webp", ".svg": "image/svg+xml", **DATA_TYPES}
+               ".bmp": "image/bmp", ".webp": "image/webp", ".svg": "image/svg+xml", **DATA_TYPES, **AUDIO_TYPES}
 MAX_SAVED_ITEM_BYTES = 200 * 1024 * 1024  # one scene or video of a saved copy of a presentation
 PRESENTATION_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 ITEM_ID_RE = re.compile(r"^[0-9a-f]{8}$")
@@ -73,6 +74,7 @@ class WebConfig:
     max_workspaces: int = 300  # visitors held in memory at once
     new_per_hour: int = 40  # new visitors per IP address per hour
     max_upload_bytes: int = 8 * 1024 * 1024
+    max_audio_bytes: int = 20 * 1024 * 1024  # a sound file (a voice-over as WAV is large)
     max_assets: int = 20
     asset_quota: int = 40 * 1024 * 1024
     max_project_bytes: int = 2 * 1024 * 1024
@@ -641,8 +643,10 @@ class Workspace:
             check_image(data)
         elif ext == ".svg":
             check_svg(data)
+        elif ext in AUDIO_TYPES:
+            check_audio(data, ext)
         else:
-            raise OpError("Upload a PNG, JPG, GIF, WebP, BMP or SVG file.")
+            raise OpError("Upload a picture (PNG, JPG, GIF, WebP, BMP or SVG) or a sound (MP3, WAV, OGG or M4A).")
         stem = re.sub(r"[^A-Za-z0-9_-]", "_", Path(base).stem)[:40] or "file"
         stored = f"{stem}-{hashlib.sha256(data).hexdigest()[:8]}{ext}"
         target = self.assets_dir / stored
@@ -690,15 +694,17 @@ class Workspace:
         files = []
         for p in sorted(self.assets_dir.iterdir()) if self.assets_dir.is_dir() else []:
             if p.is_file():
-                kind = "data" if p.suffix.lower() in DATA_TYPES else "picture"
+                ext = p.suffix.lower()
+                kind = "data" if ext in DATA_TYPES else "sound" if ext in AUDIO_TYPES else "picture"
                 files.append({"name": p.name, "kind": kind, "size": p.stat().st_size, "modified": p.stat().st_mtime})
         with self._io:
             copies = [{"id": sid, "name": c["name"], "size": self._copy_bytes(sid), "created": c.get("created", 0)}
                       for sid, c in self._saved_copies().items() if c.get("done")]
-        totals = {k: sum(f["size"] for f in files if f["kind"] == k) for k in ("picture", "data")}
+        totals = {k: sum(f["size"] for f in files if f["kind"] == k) for k in ("picture", "data", "sound")}
         saved = sum(c["size"] for c in copies)
         return {"used": saved + sum(totals.values()), "quota": self.plan.asset_quota, "saved": saved,
-                "pictures": totals["picture"], "data": totals["data"], "files": files, "copies": copies}
+                "pictures": totals["picture"], "sounds": totals["sound"], "data": totals["data"], "files": files,
+                "copies": copies}
 
     def drop_unused_assets(self) -> list[str]:
         """Delete the uploaded files no project uses: not the open one, nor any other project's file, nor an undo step
@@ -1033,6 +1039,22 @@ def check_video(path: Path, ext: str) -> None:
         ok = len(head) >= 12 and head[4:8] == b"ftyp"
     if not ok:
         raise OpError("That doesn't look like a video file.")
+
+
+def check_audio(data: bytes, ext: str) -> None:
+    """A real MP3, WAV, OGG or M4A, going by its first bytes. Browsers decode it in their own sandboxed media code
+    (and the Python download's Manim through ffmpeg); the server only stores and sends it."""
+    head = data[:16]
+    if ext == ".mp3":  # an ID3 tag first, or straight into an MPEG audio frame (11 sync bits)
+        ok = head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)
+    elif ext == ".wav":
+        ok = head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    elif ext == ".ogg":
+        ok = head[:4] == b"OggS"
+    else:  # .m4a: an ISO media file
+        ok = len(head) >= 12 and head[4:8] == b"ftyp"
+    if not ok:
+        raise OpError("That doesn't look like a sound file. Upload an MP3, WAV, OGG or M4A.")
 
 
 def check_image(data: bytes) -> None:

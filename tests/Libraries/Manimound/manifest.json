@@ -1,0 +1,21 @@
+{
+  "manimkit": 3,
+  "name": "manimound",
+  "category": "Sound",
+  "version": "1.0.0",
+  "description": "Sound for Manim scenes: upload a sound file, and it plays from when its object comes on screen",
+  "license": "MIT",
+  "author": "SavithOnline",
+  "library": {"package": "manimound", "requires": []},
+  "objects": [
+    {"class": "Sound", "name": "Sound", "description": "Plays an uploaded sound (MP3, WAV, OGG or M4A) from when it comes on screen, to the end of the file. It draws nothing",
+     "params": [
+       {"name": "file", "kind": "sound", "label": "Sound file", "tooltip": "Upload an MP3, WAV, OGG or M4A file"},
+       {"name": "gain", "kind": "float", "default": 0, "min": -40, "max": 20, "step": 1, "decimals": 0, "label": "Volume (dB)", "tooltip": "0 plays the file as it is; -6 is about half as loud, +6 about twice"}
+     ]}
+  ],
+  "animations": [
+    {"class": "PlaySound", "name": "Play sound", "description": "Starts the sound at this step. A sound on screen from the scene's start plays from the start",
+     "only": ["Sound"], "introducer": true, "run_time": 0.5}
+  ]
+}

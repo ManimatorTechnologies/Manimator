@@ -28,8 +28,8 @@ from ..registry.custom import KIT_TYPE_RE, is_kit_type, kit_type
 from ..registry.exprs import compile_expr
 from ..registry.mobjects import STYLE_FIELDS
 from ..registry.params import (
-    ANGLE, BOOL, COLOR, DIRECTION, DIRECTION_VECTORS, ENUM, EXPR, FILE, FLOAT, FONT, GRID, INT, MOBREF, MOBREFS,
-    NUMBERS, POINT, POINT3, POINTS, RANGE, STR, TEXT, VECTOR, Param, parse_grid, parse_numbers, parse_points,
+    ANGLE, AUDIO_TYPES, BOOL, COLOR, DIRECTION, DIRECTION_VECTORS, ENUM, EXPR, FILE, FLOAT, FONT, GRID, INT, MOBREF,
+    MOBREFS, NUMBERS, POINT, POINT3, POINTS, RANGE, STR, TEXT, VECTOR, Param, parse_grid, parse_numbers, parse_points,
 )
 from ..registry.scenes import FIXED_CHOICES, MOVING_VECTOR, SCENE, SCENE_KINDS, THREE_D, TRANSFORM_ROLES, VECTOR_TYPES
 from ..registry.qualities import QUALITY_ORDER
@@ -412,17 +412,19 @@ def coerce(p: Param, value, scene: Scene | None = None, ref_ok: set[str] | None 
         allowed = _FILE_TYPES.get(p.accept)
         if assets is not None:  # hosted: only files this visitor uploaded, of the right kind
             if value and allowed and not value.lower().endswith(allowed):
-                raise OpError(f"Choose a {p.accept} file ({', '.join(allowed)}).")
+                raise OpError(f"Choose a {_FILE_WORDS.get(p.accept, p.accept)} file ({', '.join(allowed)}).")
             return assets(value) if value else ""
         if value and allowed and not value.lower().endswith(allowed):
-            raise OpError(f"Choose a {p.accept} file ({', '.join(allowed)}).")
+            raise OpError(f"Choose a {_FILE_WORDS.get(p.accept, p.accept)} file ({', '.join(allowed)}).")
         return value
     raise OpError(f"Unsupported setting type {k}.")
 
 
+_FILE_WORDS = {"audio": "sound"}  # "Choose a sound file", not "a audio file"
 _FILE_TYPES = {
     "image": (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"),
     "svg": (".svg",),
+    "audio": tuple(AUDIO_TYPES),
 }
 
 

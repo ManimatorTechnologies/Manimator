@@ -47,7 +47,7 @@ async function engineFor(kits) {
   const replaced = await registerKits(kits, libraries, loadLibrary);
   if (!engine || replaced) {
     engine?.dispose();
-    engine = await createEngine({ canvas, fetchAsset });
+    engine = await createEngine({ canvas, fetchAsset, sound: false }); // the page outside plays the sounds
   }
   return engine;
 }

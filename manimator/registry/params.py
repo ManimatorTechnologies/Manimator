@@ -30,6 +30,9 @@ POINTS = "points"  # ([[x, y], ...]) edited as text, one "x, y" per line
 NUMBERS = "numbers"  # ([n, ...]) edited as text, separated by commas
 GRID = "grid"  # ([[cell, ...], ...]) rows of strings (numeric if `numeric`), one row per line
 FILE = "file"  # (string) path to a file on disk; `accept` says which kind
+# Sound files an object may play (`accept="audio"`, a library's "sound" setting): what browsers decode and Manim's
+# add_sound reads (through ffmpeg). An object with one plays it from when it comes on screen (codegen.sound_events).
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4"}
 MOBREFS = "mobrefs"  # ([mobject id, ...]) several other objects
 POINT3 = "point3"  # ([x, y, z]) absolute position in 3D scene units
 

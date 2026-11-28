@@ -7,6 +7,7 @@
 // are taken from it, and it only gets the visitor's uploads that the scene's plan names.
 
 import { planAssets } from "./engine/plan/build.js";
+import { SoundPlayer } from "./engine/sound.js";
 
 const PAGE = "/static/sandbox/engine.html";
 const BOOT_MS = 30000;
@@ -191,6 +192,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
   let time = null;
   let token = 0;
   let player = null; // { raf }
+  const sounds = new SoundPlayer(fetchAsset); // played on this page, in step with the frame's pictures
   const queued = new Map(); // op -> latest args, for requests that only the newest of matters (drag, renderAt)
   const busy = new Set();
 
@@ -240,6 +242,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
   function stopPlayer() {
     if (player) cancelAnimationFrame(player.raf);
     player = null;
+    sounds.stop();
   }
 
   const engine = {
@@ -270,6 +273,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
       stopPlayer();
       duration = Number(shown.duration) || 0;
       time = null;
+      sounds.use(plan);
       return shown;
     },
 
@@ -291,6 +295,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
       if (!current) return;
       const start = performance.now();
       const startAt = from >= duration ? 0 : from;
+      sounds.play(startAt, duration);
       const tick = () => {
         const t = startAt + (performance.now() - start) / 1000;
         const ended = t >= duration;
@@ -321,6 +326,7 @@ export async function createSandboxedEngine({ canvas = null, fetchAsset = defaul
 
     dispose() {
       stopPlayer();
+      sounds.close();
       token += 1;
       box?.kill("closed");
       box = null;

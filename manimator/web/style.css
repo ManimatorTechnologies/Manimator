@@ -454,6 +454,7 @@ textarea.input { height: auto; min-height: 64px; padding: 8px 10px; resize: vert
 .tl-track .blk.resizing .dur { opacity: 1; }
 .tl-track .blk:hover { filter: saturate(1) brightness(1.1); }
 .tl-track .blk.wait { background: repeating-linear-gradient(45deg, #2a2a2a 0 5px, #222 5px 10px); color: var(--text-2); }
+.tl-track .blk.snd { background: #58C4DD; } /* a sound on the audio track, from when it starts */
 .tl-track .blk.sel { z-index: 2; outline: 2px solid #fff; outline-offset: 2px; filter: saturate(1) brightness(1.1); } /* above its neighbours, so they cannot cover part of the outline */
 .tl-track .grip { position: absolute; top: 0; bottom: 0; right: -5px; width: 10px; z-index: 1; cursor: ew-resize; touch-action: none; }
 .tl-track .grip::after {
@@ -940,6 +941,7 @@ textarea.input { height: auto; min-height: 64px; padding: 8px 10px; resize: vert
 .storage-bar .st-saved, .storage-legend i.st-saved { background: #3ecf8e; }
 .storage-bar .st-picture, .storage-legend i.st-picture { background: #f5a623; }
 .storage-bar .st-data, .storage-legend i.st-data { background: #a78bfa; }
+.storage-bar .st-sound, .storage-legend i.st-sound { background: #58C4DD; }
 .storage-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--text-2); font-size: 12.5px; }
 .storage-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 7px; }
 .acct-row.file { min-height: 52px; border-top: 1px solid var(--line); }

@@ -8,9 +8,10 @@ import { ensureFonts } from "../manim/fonts.js";
 import { resources } from "../manim/resources.js";
 import { clearSvgCache } from "../manim/svg.js";
 import { clearTexRequests, hasTexRequests, renderTexRequests, texMisses } from "../manim/texcache.js";
+import { isAudio, planSounds } from "../sound.js";
 import { evalCall, evalNode } from "./values.js";
 
-/** Every {"asset": name} in the plan, with how it is used (an image or an SVG file). */
+/** Every {"asset": name} in the plan, with how it is used (an image, an SVG file, or a sound: played, never built). */
 export function planAssets(plan) {
   const out = new Map();
   const walk = (node, owner) => {
@@ -19,11 +20,13 @@ export function planAssets(plan) {
       node.forEach((n) => walk(n, owner));
       return;
     }
-    if ("asset" in node) out.set(node.asset, owner === "ImageMobject" ? "image" : "text");
+    if ("asset" in node) out.set(node.asset, isAudio(node.asset) ? "audio" : owner === "ImageMobject" ? "image" : "text");
     for (const [k, v] of Object.entries(node)) walk(v, k === "args" || k === "kwargs" ? node.call ?? owner : owner);
   };
   for (const obj of plan.objects ?? []) walk(obj.call, obj.call?.call);
   walk(plan.steps, null);
+  walk(plan.add, null);
+  for (const s of planSounds(plan)) out.set(s.asset, "audio");
   return out;
 }
 
@@ -44,7 +47,7 @@ export async function loadPlanAssets(plan, fetchAsset) {
   await ensureFonts(plan);
   if (!fetchAsset) return;
   await Promise.all([...planAssets(plan)].map(async ([name, kind]) => {
-    if (resources.has(kind, name)) return;
+    if (kind === "audio" || resources.has(kind, name)) return; // sounds: engine/sound.js fetches them
     const response = await fetchAsset(name);
     if (!response.ok) throw new Error(`${name}: ${response.status}`);
     if (kind === "image") resources.put("image", name, await decodeImage(await response.blob()));

@@ -20,6 +20,14 @@ export function fmt(v, decimals = 2) {
 let gestureCounter = 0;
 export const newGesture = () => `g${Date.now().toString(36)}${(gestureCounter++).toString(36)}`;
 
+/** What a file setting takes (its `accept`): the file chooser's filter and the uploads that fit it. */
+export const FILE_KINDS = {
+  image: { choose: "image/*", fits: /\.(png|jpe?g|gif|bmp|webp)$/i },
+  svg: { choose: ".svg,image/svg+xml", fits: /\.svg$/i },
+  audio: { choose: "audio/*,.mp3,.wav,.ogg,.m4a", fits: /\.(mp3|wav|ogg|m4a)$/i },
+};
+export const fileKind = (accept) => FILE_KINDS[accept] ?? FILE_KINDS.image;
+
 export const CATEGORY_COLORS = {
   Appear: "#83C167",
   Disappear: "#FC6255",

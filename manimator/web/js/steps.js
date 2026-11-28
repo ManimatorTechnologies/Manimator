@@ -5,7 +5,7 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from "./lib.js";
 import { addWait, animateTarget, openAnimateWindow } from "./actions.js";
 import { NumberInput, ParamForm } from "./fields.js";
 import { openAnimPicker, SCENE_TARGET } from "./animpicker.js";
-import { emit, mk, names, scene, selectStep, sop, status, store } from "./store.js";
+import { emit, mk, names, scene, select, selectStep, sop, status, store } from "./store.js";
 import { Dropdown, Icon } from "./ui.js";
 import {
   CATEGORY_COLORS, CATEGORY_ICONS, animCategory, byLibrary, animName, animParams, animSummary, clamp, isAction, newGesture, playsOn,
@@ -32,6 +32,38 @@ function viewLength(width, total) {
 }
 
 const PAD = 4; // room inside the scrolling area for the selected block's outline (2px, 2px away)
+
+// How long each uploaded sound file is, in seconds (null while finding out, NaN if it can't be read): its block's
+// length on the audio track. Read from the file's header only.
+const soundLengths = new Map();
+function soundLength(name) {
+  if (!soundLengths.has(name)) {
+    soundLengths.set(name, null);
+    const audio = new Audio();
+    audio.preload = "metadata";
+    const done = (seconds) => { soundLengths.set(name, seconds); audio.removeAttribute("src"); emit(); };
+    audio.onloadedmetadata = () => done(Number.isFinite(audio.duration) ? audio.duration : NaN);
+    audio.onerror = () => done(NaN);
+    audio.src = `/api/assets/${encodeURIComponent(name)}`;
+  }
+  return soundLengths.get(name);
+}
+const fileLabel = (n) => n.replace(/-[0-9a-f]{8}(\.\w+)$/, "$1"); // without the tag that keeps upload names unique
+
+/** The scene's sounds as blocks on the audio track: [{ id, name, start, end, lane }], overlapping ones in lanes. */
+function soundBlocks(sc, total) {
+  const preview = store.preview?.scene_id === sc.id ? store.preview : null;
+  const lanes = []; // where each lane is free from
+  return (preview?.sounds ?? []).map((s) => {
+    const seconds = soundLength(s.asset);
+    const end = Math.max(s.start + 0.05, Math.min(total, s.start + (seconds > 0 ? seconds : total)));
+    let lane = lanes.findIndex((free) => free <= s.start + 1e-6);
+    if (lane < 0) lane = lanes.length;
+    lanes[lane] = end;
+    return { id: s.id, name: fileLabel(s.asset), start: s.start, end, lane, gain: s.gain, known: seconds > 0,
+      cut: seconds > 0 && s.start + seconds > total + 1e-6 };
+  }).map((b, _, all) => ({ ...b, lanes: Math.max(...all.map((x) => x.lane)) + 1 }));
+}
 const MIN_VIEW_SECONDS = 0.5; // the furthest Alt+wheel zooms in: half a second across the timeline
 let altZoomed = false; // Alt was used to zoom: its release must not also open the browser's menu
 
@@ -124,6 +156,7 @@ function Timeline({ sc }) {
     setDrag(null);
   };
 
+  const sounds = soundBlocks(sc, total);
   let at = 0;
   return html`<div class=${`tl ${drag ? "dragging" : ""} ${zooming ? "zooming" : ""}`} style=${`--bar:${bar}px`}>
     <div class="tl-icons">
@@ -157,7 +190,20 @@ function Timeline({ sc }) {
             </div>`;
           })}
         </div>
-        <div class="tl-track audio"><div class="tl-empty">No audio yet</div></div>
+        <div class="tl-track audio">
+          ${sounds.length === 0 && html`<div class="tl-empty" title="Add an object that plays a sound (a library's Sound) to hear it here">No audio yet</div>`}
+          ${pps > 0 && sounds.map((b) => {
+            const x0 = Math.round(b.start * pps), x1 = Math.round(b.end * pps);
+            const h = 100 / b.lanes;
+            const who = nm[b.id] ?? b.name;
+            return html`<div class=${`blk snd ${store.selectedId === b.id ? "sel" : ""}`}
+                style=${`left:${x0}px; width:${Math.max(x1 - x0 - 2, 6)}px; top:${b.lane * h}%; height:calc(${h}% - ${b.lanes > 1 ? 2 : 0}px); bottom:auto`}
+                title=${`${who}: ${b.name}${b.gain ? ` at ${b.gain > 0 ? "+" : ""}${round(b.gain, 1)} dB` : ""} · from ${fmtSec(b.start)}${b.known ? "" : " (to the scene's end)"}${b.cut ? " · cut at the scene's end: add a wait step to hear all of it" : ""} · click to select it`}
+                onClick=${() => select(b.id)}>
+              <span class="lbl">${b.name}</span>
+            </div>`;
+          })}
+        </div>
       </div>
     </div>
   </div>`;

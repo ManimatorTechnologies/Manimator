@@ -4,7 +4,7 @@ import { chooseLocalFile, downloadFromServer, get, post, uploadAsset } from "./a
 import { openAnimPicker, SCENE_TARGET } from "./animpicker.js";
 import { applyState, emit, mobSpec, project, scene, selected, sendThumbnail, sop, status, store } from "./store.js";
 import { alertDialog, confirmDialog } from "./ui.js";
-import { sceneActions } from "./util.js";
+import { fileKind, sceneActions } from "./util.js";
 
 // ---------------------------------------------------------------- objects
 export async function addObject(type, x, y) {
@@ -31,7 +31,7 @@ export async function addObject(type, x, y) {
     const file = spec.params.find((p) => p.kind === "file");
     if (file) {
       let value = null;
-      const chosen = await chooseLocalFile(file.accept === "svg" ? ".svg,image/svg+xml" : "image/*");
+      const chosen = await chooseLocalFile(fileKind(file.accept).choose);
       if (chosen) {
         try { value = (await uploadAsset(chosen)).name; } catch (err) { status(err.message, "error"); return; }
       }

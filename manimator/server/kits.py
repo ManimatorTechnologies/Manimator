@@ -51,7 +51,7 @@ from ..registry.animations import AnimSpec
 from ..registry.custom import KIT_TYPE_RE, UNAVAILABLE, Unavailable, kit_type
 from ..registry.mobjects import LINE, NONE, SHAPE, TEXTISH, MobjectSpec
 from ..registry.params import (
-    ANGLE, BOOL, COLOR, DIRECTION, DIRECTION_VECTORS, ENUM, FLOAT, FONT, INT, POINT, STR, TEXT, VECTOR, Param,
+    ANGLE, BOOL, COLOR, DIRECTION, DIRECTION_VECTORS, ENUM, FILE, FLOAT, FONT, INT, POINT, STR, TEXT, VECTOR, Param,
 )
 from ..registry.reserved import MANIM_NAMES
 from .session import OpError, coerce
@@ -59,7 +59,10 @@ from .session import OpError, coerce
 FORMAT = 3  # manifest.json's "manimkit": a Python library
 LIBRARY = "library"
 STYLES = {"none": NONE, "shape": SHAPE, "line": LINE, "text": TEXTISH}
-PARAM_KINDS = (FLOAT, INT, BOOL, COLOR, STR, TEXT, DIRECTION, ENUM, ANGLE, POINT, VECTOR, FONT)
+# "sound": a sound file the user uploads, which the object plays from when it comes on screen (codegen.sound_events);
+# the class gets the file's name (in the Python download, its path in Assets/). Objects only, one each.
+SOUND = "sound"
+PARAM_KINDS = (FLOAT, INT, BOOL, COLOR, STR, TEXT, DIRECTION, ENUM, ANGLE, POINT, VECTOR, FONT, SOUND)
 MAX_PARAMS = 20
 MAX_OBJECTS = 20
 MAX_ANIMATIONS = 20
@@ -178,7 +181,7 @@ _DEFAULTS = {FLOAT: 0.0, INT: 0, BOOL: False, COLOR: "#FFFFFF", STR: "", TEXT: "
              POINT: [0.0, 0.0], VECTOR: [1.0, 0.0], FONT: ""}
 
 
-def _param(raw, where: str) -> Param:
+def _param(raw, where: str, sound: bool = False) -> Param:
     if not isinstance(raw, dict):
         raise KitError(f"manifest.json: {where} must be an object like {{\"name\": \"charge\", \"kind\": \"float\"}}.")
     unknown = set(raw) - {"name", "kind", "default", "label", "tooltip", "min", "max", "step", "decimals", "slider",
@@ -194,6 +197,14 @@ def _param(raw, where: str) -> Param:
         raise KitError(f"manifest.json: {where}.kind must be one of {', '.join(PARAM_KINDS)}.")
     fields: dict = {"label": _text(raw.get("label"), f"{where}.label", 40),
                     "tooltip": _text(raw.get("tooltip"), f"{where}.tooltip", 160)}
+    if kind == SOUND:
+        if not sound:
+            raise KitError(f"manifest.json: {where}: only an object's settings can be a sound.")
+        extra = set(raw) - {"name", "kind", "label", "tooltip"}
+        if extra:
+            raise KitError(f"manifest.json: {where}: a sound setting takes only name, label and tooltip (the user "
+                           "uploads the file).")
+        return Param(name, FILE, "", accept="audio", **fields)
     if kind in (FLOAT, INT):
         lo, hi = _number(raw.get("min"), f"{where}.min", -1000.0), _number(raw.get("max"), f"{where}.max", 1000.0)
         if not -1e6 <= lo < hi <= 1e6:
@@ -245,13 +256,15 @@ def _class(value, where: str, taken) -> str:
     return value
 
 
-def _params(raw, where: str) -> tuple[Param, ...]:
+def _params(raw, where: str, sound: bool = False) -> tuple[Param, ...]:
     params = raw if raw is not None else []
     if not isinstance(params, list) or len(params) > MAX_PARAMS:
         raise KitError(f"manifest.json: {where} must be a list of up to {MAX_PARAMS} settings.")
-    built = tuple(_param(p, f"{where}[{i}]") for i, p in enumerate(params))
+    built = tuple(_param(p, f"{where}[{i}]", sound) for i, p in enumerate(params))
     if len({p.name for p in built}) != len(built):
         raise KitError(f"manifest.json: two settings in {where} have the same name.")
+    if sum(p.kind == FILE for p in built) > 1:
+        raise KitError(f"manifest.json: {where} can have one sound setting.")
     return built
 
 
@@ -356,7 +369,8 @@ def read_manifest(text: str, taken_names=frozenset(), stored: bool = False) -> d
         taken.add(cls)
         out["objects"].append({"class": cls, "name": _text(o.get("name"), f"{where}.name", 40) or _spaced(cls),
                                "description": _text(o.get("description"), f"{where}.description", 200),
-                               "style": _style(o, f"{where}."), "params": _params(o.get("params"), f"{where}.params")})
+                               "style": _style(o, f"{where}."),
+                               "params": _params(o.get("params"), f"{where}.params", sound=True)})
     object_classes = [o["class"] for o in out["objects"]]
     animations = raw.get("animations") or []
     if not isinstance(animations, list) or len(animations) > MAX_ANIMATIONS:
