@@ -73,7 +73,7 @@ def _kit_json(kit: dict | None) -> dict | None:
     """What the editor may know about a library type's package (never where its files are on the server)."""
     if kit is None:
         return None
-    return {k: kit[k] for k in ("id", "version", "label", "name", "category", "class", "package", "title", "author")
+    return {k: kit[k] for k in ("id", "version", "label", "name", "category", "class", "package", "title", "author", "icon")
             if k in kit}
 
 

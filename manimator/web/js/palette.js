@@ -9,10 +9,12 @@ import { SHORT_LABELS, byLibrary, typeLabel } from "./util.js";
 
 export const DRAG_TYPE = "application/x-manimator-mobject";
 
-/** An object's icon (drawn once by tools/MakeIcons.py); objects without one (libraries' too) show their symbol. */
+/** An object's icon (drawn once by tools/MakeIcons.py; a library's from its Icons/<Class>.svg, server/kits.py);
+ *  objects without one show their symbol. */
 export function iconImg(key, cls = "") {
-  if (String(key).startsWith("kit:")) return null;
-  return html`<img class=${cls} src=${`/static/icons/${key}.png`} alt="" draggable="false"
+  const src = String(key).startsWith("kit:") ? store.specs.mobjects[key]?.kit?.icon : `/static/icons/${key}.png`;
+  if (!src) return null;
+  return html`<img class=${cls} src=${src} alt="" draggable="false"
     onLoad=${(e) => e.target.classList.add("ok")} onError=${(e) => e.target.remove()} />`;
 }
 
@@ -54,6 +56,7 @@ export function Palette() {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(null);
   const mainRef = useRef();
+  const jumping = useRef(null); // {cat, timer}: a category clicked in the list, while the scroll to it runs
   const needle = query.trim().toLowerCase();
   const matches = (m) => !needle
     || [m.key, SHORT_LABELS[m.key] ?? "", m.label ?? "", m.description, m.category]
@@ -67,15 +70,31 @@ export function Palette() {
   const HEAD = 64; // a section scrolled to sits this far below the top, clear of the search bar
   const onScroll = () => {
     // The category list follows the scroll: the last section whose heading has reached the top.
+    // At the bottom the last sections can't reach the top, so the last one counts as reached; and a category
+    // clicked in the list stays chosen while the scroll to it runs.
     const main = mainRef.current;
     if (!main) return; // a scroll that arrives after the palette closed
+    const pending = jumping.current;
+    if (pending) {
+      clearTimeout(pending.timer);
+      pending.timer = setTimeout(() => { jumping.current = null; }, 150);
+      return;
+    }
+    const all = sections();
     const top = main.getBoundingClientRect().top + HEAD + 8;
-    const hit = sections().filter((el) => el.getBoundingClientRect().top <= top).pop() ?? sections()[0];
+    const atEnd = main.scrollTop + main.clientHeight >= main.scrollHeight - 2;
+    const hit = atEnd ? all[all.length - 1] : all.filter((el) => el.getBoundingClientRect().top <= top).pop() ?? all[0];
     if (hit && hit.dataset.cat !== active) setActive(hit.dataset.cat);
   };
   const jump = (cat) => {
     const el = sections().find((x) => x.dataset.cat === cat);
-    if (el) mainRef.current.scrollTo({ top: el.offsetTop - HEAD, behavior: "smooth" });
+    const main = mainRef.current;
+    const to = el && Math.min(Math.max(el.offsetTop - HEAD, 0), main.scrollHeight - main.clientHeight);
+    if (el && Math.abs(to - main.scrollTop) > 1) {
+      clearTimeout(jumping.current?.timer);
+      jumping.current = { cat, timer: setTimeout(() => { jumping.current = null; }, 1000) }; // in case no scroll comes
+      main.scrollTo({ top: to, behavior: "smooth" });
+    }
     setActive(cat);
   };
   return html`<div class="pal-body">

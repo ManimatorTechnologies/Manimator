@@ -4,14 +4,16 @@ script from the old Code view gets in its Python download."""
 import io
 import tarfile
 
+import pytest
+
 from fastapi.testclient import TestClient
 
 from manimator.export import imported_packages
 from manimator.server.api import create_app
 from manimator.server.github import read_archive
-from manimator.server.kits import KitStore
+from manimator.server.kits import KitError, KitStore
 from manimator.server.web import WebConfig
-from tests.TestKits import REPO, files_of, from_github, manifest
+from tests.TestKits import REPO, files_of, from_github, manifest, raw
 
 
 def test_the_packages_a_script_imports():
@@ -63,3 +65,17 @@ def test_the_editors_sandbox_gets_a_librarys_files(tmp_path):
     assert got.json()["package"] == "rings" and "rings/Shapes.py" in got.json()["files"]
     assert got.json()["requires"] == ["networkx"]
     assert other.get(f"/api/libraries/{kid}/1").json() == got.json()  # everyone's
+
+
+def test_a_library_can_give_its_objects_icons(tmp_path):
+    store = KitStore(tmp_path)
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><circle cx="48" cy="48" r="30"/></svg>'
+    kid = from_github(store, **{"Icons/Ring.svg": svg})
+    icons = {s.kit["class"]: s.kit.get("icon") for s in store.usable()}
+    assert icons["Ring"].startswith("data:image/svg+xml;base64,") and icons["Badge"] is None
+    assert "Icons/Ring.svg" not in store.library_files(kid, 1)  # not part of the package
+    with pytest.raises(KitError, match="object class"):  # named after no object
+        store.from_repo(REPO, "Rings", raw(**{"Icons/Pulse.svg": svg}), "2" * 40)
+    with pytest.raises(KitError, match="SVG"):
+        store.from_repo(REPO, "Rings", raw(**{"Icons/Badge.svg": "hello"}), "3" * 40)
+    store.close()

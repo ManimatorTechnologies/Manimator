@@ -9,6 +9,7 @@ A library is a Python package written in plain Manim, in a folder Libraries/<Nam
                                     "run_time", "only": [object classes]}, ...]}
     <package>/      the package: __init__.py, more .py files, and the text data files it reads
     README.md       optional; LICENSE(.md/.txt) optional, and goes with the package into downloads.
+    Icons/          optional: <Class>.svg, the picture the editor's palette shows for that object (its symbol if none).
 
 "objects" and "animations" are the classes the visual editor offers, under the palette category "category" (default:
 the name), with the settings it shows: each object is the type "kit:<id>:<version>:<Class>" and each animation too
@@ -29,6 +30,7 @@ formats, are deleted when the store opens (KitStore._purge_old).
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import json
 import keyword
@@ -80,6 +82,8 @@ MAX_FILES = 400
 TOP_FILES = {"manifest.json": 64 * 1024, "README.md": 64 * 1024, "LICENSE": 64 * 1024, "LICENSE.md": 64 * 1024,
              "LICENSE.txt": 64 * 1024}
 PACKAGE_SUFFIXES = (".py", ".csv", ".tsv", ".json", ".txt", ".md", ".mol", ".sdf", ".xml", ".dat")
+ICONS = "Icons"  # Icons/<Class>.svg: an object's picture in the palette
+MAX_ICON = 32 * 1024
 PART_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$")
 PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
 # what a library may ask the browser's Python to load first (Pyodide 0.26.4's own packages)
@@ -104,7 +108,10 @@ def _path(name: str) -> str:
     parts = name.split("/")
     if len(parts) > 8 or not all(PART_RE.match(part) and not part.startswith(".") for part in parts):
         raise KitError(f"Unexpected file {name[:80]!r}: use plain file and folder names.")
-    if len(parts) == 1:
+    if parts[0] == ICONS:
+        if len(parts) != 2 or not parts[1].endswith(".svg"):
+            raise KitError(f"Unexpected file {name[:80]!r}: {ICONS}/ holds an object's picture as <Class>.svg.")
+    elif len(parts) == 1:
         if name not in TOP_FILES:
             raise KitError(f"Unexpected file {name[:80]!r}: next to manifest.json a library holds only its "
                            "package folder, README.md and its license.")
@@ -131,7 +138,7 @@ def read_folder(raw: dict[str, bytes]) -> dict[str, str]:
             rel = _path(name)
         except KitError:
             continue
-        limit = TOP_FILES.get(rel, MAX_FILE)
+        limit = TOP_FILES.get(rel, MAX_ICON if rel.startswith(f"{ICONS}/") else MAX_FILE)
         total += len(data)
         if len(data) > limit or total > MAX_UNPACKED or len(files) >= MAX_FILES:
             raise KitError(f"{rel} is too large (up to {limit // 1024} KB), or the package is.")
@@ -399,9 +406,17 @@ def check_package(files: dict[str, str], manifest: dict) -> None:
     if f"{package}/__init__.py" not in files:
         raise KitError(f"The library needs its package folder {package}/ with {package}/__init__.py "
                        "(manifest.json names the package).")
-    stray = [n for n in files if "/" in n and not n.startswith(f"{package}/")]
+    stray = [n for n in files if "/" in n and not n.startswith((f"{package}/", f"{ICONS}/"))]
     if stray:
         raise KitError(f"Unexpected file {stray[0][:80]!r}: a library holds one package folder, {package}/.")
+    objects = {o["class"] for o in manifest["objects"]}
+    for name, text in files.items():
+        if name.startswith(f"{ICONS}/"):
+            if name[len(ICONS) + 1:-4] not in objects:
+                raise KitError(f"{name[:80]}: name an icon after an object class in manifest.json, like "
+                               f"{ICONS}/{next(iter(sorted(objects)), 'BohrAtom')}.svg.")
+            if "<svg" not in text[:2000]:
+                raise KitError(f"{name[:80]} must be an SVG picture.")
     defined = defined_classes(files)
     for cls in manifest["classes"]:
         if cls not in defined:
@@ -431,9 +446,17 @@ def _passed(params) -> tuple:
     return tuple(replace(p, emit_default=True) for p in params)
 
 
-def make_specs(kit: dict, version: int, manifest: dict, meta: dict, blocked: bool = False) -> list:
+def icon_url(svg: str) -> str:
+    """An object's icon as the palette shows it (an <img>, so nothing in the picture runs)."""
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+
+def make_specs(kit: dict, version: int, manifest: dict, meta: dict, blocked: bool = False,
+               icons: dict | None = None) -> list:
     """The specs a package version adds to the registry: a MobjectSpec for each object it offers the editor, then an
-    AnimSpec for each animation (which plays only on the objects its "only" names, or on any)."""
+    AnimSpec for each animation (which plays only on the objects its "only" names, or on any). `icons`: class ->
+    its Icons/<Class>.svg."""
+    icons = icons or {}
     package = manifest[LIBRARY]["package"]
     info = {"id": kit["id"], "version": version, "label": manifest["version"], "name": manifest["name"],
             "category": manifest["category"],
@@ -446,7 +469,8 @@ def make_specs(kit: dict, version: int, manifest: dict, meta: dict, blocked: boo
                                STYLES[o["style"]], {}, _passed(o["params"]),
                                build=_blocked if blocked else _build(o["class"]),
                                description=UNAVAILABLE if blocked else o["description"] or o["name"],
-                               kit={**info, "class": o["class"], "kind": "object", "title": o["name"]},
+                               kit={**info, "class": o["class"], "kind": "object", "title": o["name"],
+                                    **({"icon": icon_url(icons[o["class"]])} if o["class"] in icons else {})},
                                blocked=blocked))
     for a in manifest["animations"]:
         out.append(AnimSpec(kit_type(kit["id"], version, a["class"]), "Custom", _passed(a["params"]),
@@ -583,7 +607,9 @@ class KitStore:
             folder = self.folder(kit_id, version)
             manifest = read_manifest((folder / "manifest.json").read_text(encoding="utf-8"), stored=True)
             taken_down = row["status"] == "taken_down"
-            specs = make_specs(kit, version, manifest, {"status": row["status"]}, blocked=taken_down)
+            icons = {o["class"]: path.read_text(encoding="utf-8") for o in manifest["objects"]
+                     if (path := folder / ICONS / f"{o['class']}.svg").is_file()}
+            specs = make_specs(kit, version, manifest, {"status": row["status"]}, blocked=taken_down, icons=icons)
             for spec in specs:
                 register(spec)
             self._keys[(kit_id, version)] = [s.key for s in specs]

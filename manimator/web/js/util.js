@@ -42,7 +42,8 @@ export const CATEGORY_ICONS = {
 export function byLibrary(list) {
   const groups = new Map();
   for (const x of list) {
-    const cat = x.kit?.category || x.kit?.name || "Libraries";
+    const name = x.kit?.category || x.kit?.name || "Libraries";
+    const cat = name[0].toUpperCase() + name.slice(1); // "manimchem" -> "Manimchem", like the built-in categories
     if (!groups.has(cat)) groups.set(cat, []);
     groups.get(cat).push(x);
   }
