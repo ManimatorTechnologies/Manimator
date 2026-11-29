@@ -154,7 +154,7 @@ def test_security_headers(app):
     assert res.headers["x-content-type-options"] == "nosniff"
     assert "camera=()" in res.headers["permissions-policy"] and "microphone=()" in res.headers["permissions-policy"]
     app_page = visitor(app).get("/app")  # every script the editor's page loads is one of those files
-    assert re.findall(r'<script[^>]* src="([^"]+)"', app_page.text) == ["/static/js/main.js"]
+    assert re.findall(r'<script[^>]* src="([^"]+)"', app_page.text) == ["/static/js/AccountLink.js", "/static/js/main.js"]
 
 
 def test_the_site_icon_is_served_where_browsers_look(app):
@@ -205,6 +205,8 @@ def test_without_an_add_on_there_are_no_accounts(app):
     assert c.post("/api/auth/signin", json={"email": "a@b.co", "password": "x"}, headers=HEADERS).status_code == 404
     stand_in = c.get("/static/js/account.js").text  # the page's account code shows and does nothing
     assert "export const AuthDialog = () => null;" in stand_in and "fetch" not in stand_in
+    links = c.get("/static/js/AccountLink.js")  # no account links either: phones always get "not made for mobile"
+    assert links.status_code == 200 and "classList" not in links.text
 
 
 def test_big_requests_are_refused_before_they_are_read(app):

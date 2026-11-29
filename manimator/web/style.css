@@ -993,3 +993,18 @@ textarea.input { height: auto; min-height: 64px; padding: 8px 10px; resize: vert
 @media (max-width: 640px) {
 }
 
+/* Phones get a black screen instead of the editor (it is made for laptops and desktops). A phone is a touch-only
+   screen that is narrow, or short when held sideways; tablets and touch laptops keep the app. Keep this query the
+   same as PHONE in js/main.js, which then skips starting the app. Links that finish something for an account
+   (resetting a password, paying, signing in to connect an AI chat) land on this page too and must work on phones:
+   js/AccountLink.js marks them html.account-link before the page is drawn, and they are never covered. Only
+   index.html uses this file, so the MCP chat player is never covered either. */
+.mobile-block { display: none; }
+@media (hover: none) and (pointer: coarse) and (max-width: 700px), (hover: none) and (pointer: coarse) and (max-height: 500px) {
+  html:not(.account-link) .mobile-block {
+    display: grid; place-items: center; position: fixed; inset: 0; z-index: 2147483647; padding: 24px;
+    background: #000; color: var(--white); font: 500 17px/1.5 var(--font); text-align: center;
+  }
+  html:not(.account-link) #app { display: none; }
+  html, body { overflow: hidden; }
+}
